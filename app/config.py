@@ -28,3 +28,26 @@ def llm_base_url() -> str | None:
 
 def llm_model() -> str:
     return os.getenv("LLM_MODEL", "gpt-4o-mini")
+
+
+def data_source_mode() -> str:
+    mode = os.getenv("DATA_SOURCE_MODE", "demo").strip().lower()
+    if mode not in {"demo", "real"}:
+        raise ValueError("DATA_SOURCE_MODE must be 'demo' or 'real'")
+    return mode
+
+
+def prometheus_url() -> str | None:
+    return os.getenv("PROMETHEUS_URL", "").rstrip("/") or None
+
+
+def loki_url() -> str | None:
+    return os.getenv("LOKI_URL", "").rstrip("/") or None
+
+
+def observability_token(service: str) -> str | None:
+    return os.getenv(f"{service.upper()}_TOKEN") or os.getenv("OBSERVABILITY_TOKEN")
+
+
+def observability_timeout_seconds() -> float:
+    return max(1.0, min(float(os.getenv("OBSERVABILITY_TIMEOUT_SECONDS", "8")), 30.0))

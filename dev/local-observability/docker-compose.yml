@@ -1,0 +1,30 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    ports:
+      - "19090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - metrics-exporter
+
+  metrics-exporter:
+    image: python:3.12-alpine
+    command: ["python", "/srv/exporter.py"]
+    volumes:
+      - ./exporter.py:/srv/exporter.py:ro
+
+  loki:
+    image: grafana/loki:3.5.0
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports:
+      - "13100:3100"
+
+  kubernetes-mock:
+    image: python:3.12-alpine
+    command: ["python", "/srv/kubernetes_mock.py"]
+    ports:
+      - "18001:8001"
+    volumes:
+      - ./kubernetes_mock.py:/srv/kubernetes_mock.py:ro

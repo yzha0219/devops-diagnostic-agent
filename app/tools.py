@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 import logging
+from app.config import data_source_mode
 
 logger = logging.getLogger(__name__)
 
@@ -177,11 +178,19 @@ def search_runbook(query: str) -> dict[str, Any]:
 
 
 TOOL_FUNCTIONS = {
-    "get_pod_status": get_pod_status,
-    "get_pod_logs": get_pod_logs,
-    "query_metrics": query_metrics,
+    "get_pod_status": lambda **kwargs: _selected_backend("get_pod_status", **kwargs),
+    "get_pod_logs": lambda **kwargs: _selected_backend("get_pod_logs", **kwargs),
+    "query_metrics": lambda **kwargs: _selected_backend("query_metrics", **kwargs),
     "search_runbook": search_runbook,
 }
+
+
+def _selected_backend(name: str, **kwargs: Any) -> dict[str, Any]:
+    if data_source_mode() == "demo":
+        return {"get_pod_status": get_pod_status, "get_pod_logs": get_pod_logs,
+                "query_metrics": query_metrics}[name](**kwargs)
+    from app import real_data
+    return getattr(real_data, name)(**kwargs)
 
 # OpenAI-compatible Chat Completions tool schema. These are all read-only tools.
 LLM_TOOLS = [
@@ -228,8 +237,8 @@ LLM_TOOLS = [
         "function": {
             "name": "query_metrics",
             "description": (
-                "查询指定 Pod 的 CPU、内存使用率、HTTP 5xx 比例"
-                "和请求速率，用于分析资源瓶颈。只读。"
+                "查询指定 Pod 的 CPU 使用量、内存工作集、HTTP 5xx 速率"
+                "和请求速率（后两项取决于 Prometheus 指标配置），用于分析资源瓶颈。只读。"
             ),
             "parameters": {
                 "type": "object",

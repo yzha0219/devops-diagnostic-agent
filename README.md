@@ -8,6 +8,7 @@
 - 4 个只读工具：Pod 状态、Pod 日志、监控指标、运维手册检索。
 - `demo` 模式：无 API Key 也能运行，用固定演示数据走完工具调用链路。
 - `llm` 模式：可选接入支持 OpenAI-compatible Chat Completions + tool calling 的模型服务。
+- 数据源默认使用 `demo` fixture；可配置为 `real`，只读查询 Kubernetes、Prometheus，并可选使用 Loki 查询日志。
 - 工具白名单、基础参数限制、最大 Agent 步骤数。
 - pytest 自动化测试。
 
@@ -100,11 +101,35 @@ uvicorn app.main:app --reload
 
 不要把 Key 提交到 Git，也不要在真实生产环境中直接接入具有写权限的工具。
 
-## 6. Docker 运行
+## 6. 配置真实只读数据源
+
+复制 `.env.example` 中的数据源设置到 `.env`，配置 `DATA_SOURCE_MODE=real`、`PROMETHEUS_URL` 和可选的 `LOKI_URL`。Kubernetes 客户端优先使用集群内 ServiceAccount；本地开发时使用当前 kubeconfig（也可通过 `KUBECONFIG` 指定）。给该身份只授予目标 namespace 的 Pod 和 Pod 日志读取权限。
+
+Prometheus 指标查询使用项目内的默认 PromQL 模板，按 `namespace` 与 `pod` 标签筛选。不同集群的指标名或标签可能不同，可用 `PROMQL_CPU_USAGE_CORES`、`PROMQL_MEMORY_USAGE_BYTES`、`PROMQL_HTTP_5XX_RATE_PER_SECOND` 和 `PROMQL_REQUEST_RATE_PER_SECOND` 覆盖查询。若配置 Loki，Pod 日志会从 Loki 查询；否则从 Kubernetes Pod 日志 API 查询。
+
+Prometheus、Loki 可分别配置 `PROMETHEUS_TOKEN` / `LOKI_TOKEN`；也可设置共享的 `OBSERVABILITY_TOKEN`。网络超时由 `OBSERVABILITY_TIMEOUT_SECONDS` 控制（1–30 秒）。LLM 模式使用所选数据源，Demo 模式始终使用 fixture。真实模式仅包含只读查询，不应向 Agent 授予集群写权限。
+
+## 7. Docker 运行
 
 ```bash
 docker build -t devops-diagnostic-agent .
 docker run --rm -p 8000:8000 devops-diagnostic-agent
+```
+
+## 8. 本地真实数据源适配器测试
+
+本地测试栈位于 `dev/local-observability`，包含 Prometheus、Loki、固定指标 exporter 和 Kubernetes API 测试替身；它不会访问真实集群。启动后，在项目根目录运行：
+
+```bash
+docker compose -f dev/local-observability/docker-compose.yml up -d
+.venv/bin/python dev/local-observability/run-smoke.py
+pytest -q
+```
+
+Prometheus、Loki 和 Kubernetes 测试 API 分别映射到本机 `19090`、`13100` 和 `18001`。测试通过后可用以下命令停止并清理容器：
+
+```bash
+docker compose -f dev/local-observability/docker-compose.yml down
 ```
 
 ## 架构概览
