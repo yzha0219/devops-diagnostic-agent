@@ -8,6 +8,8 @@ from typing import Any
 
 from app.config import llm_api_key, llm_base_url, llm_model
 from app.schemas import AgentMetrics, DiagnoseRequest, DiagnosisResponse, EvidenceItem, ToolCallRecord
+from app.agent_graph import build_diagnostic_graph
+from app.routing import preflight_arguments, route_after_pod_status, tool_call_denial
 from app.tools import LLM_TOOLS, execute_tool
 from app.utils import parse_final_report, as_json, decode_report_json, generate_structured_report, is_valid_final_report
 
@@ -183,6 +185,37 @@ def _run_demo_tool(
     return result, round(elapsed_ms, 2)
 
 
+def _not_found_response(
+    request: DiagnoseRequest,
+    calls: list[ToolCallRecord],
+    evidence: list[EvidenceItem],
+    run_started: float,
+) -> DiagnosisResponse:
+    """Finish safely when the initial Pod lookup confirms the target is absent."""
+    return DiagnosisResponse(
+        mode="llm",
+        question=request.question,
+        summary=(
+            f"未找到 Pod `{request.pod_name}`（namespace: `{request.namespace}`）。"
+            "由于目标资源不存在，已停止后续日志和指标查询，当前没有足够证据判断故障原因。"
+        ),
+        probable_causes=[],
+        recommendations=[
+            "核对集群、namespace 和 Pod 名称，并确认该 Pod 是否已被控制器替换。",
+            "如问题仍在发生，请提供实际受影响的 Pod 名称或 Deployment 名称后重新诊断。",
+        ],
+        evidence=evidence,
+        tool_calls=calls,
+        status="completed",
+        metrics=AgentMetrics(
+            total_elapsed_ms=round((time.perf_counter() - run_started) * 1000, 2),
+            tool_call_count=len(calls),
+            tool_latency_ms_total=round(sum(call.duration_ms for call in calls), 2),
+            tool_failure_count=sum(not call.success for call in calls),
+        ),
+    )
+
+
 def run_demo_agent(request: DiagnoseRequest) -> DiagnosisResponse:
     """Deterministic, offline demo so the project runs without credentials."""
     calls: list[ToolCallRecord] = []
@@ -198,27 +231,35 @@ def run_demo_agent(request: DiagnoseRequest) -> DiagnosisResponse:
     calls.append(ToolCallRecord(tool="get_pod_status", arguments={"cluster": request.cluster, "namespace": request.namespace, "pod_name": target_pod}, success=True, result_preview=as_json(status)[:400], duration_ms=status_ms))
     evidence.append(_as_evidence("get_pod_status", status))
 
-    logs, log_ms = _run_demo_tool("get_pod_logs", {
-        "cluster": request.cluster,
-        "namespace": request.namespace,
-        "pod_name": target_pod,
-        "tail_lines": 50,
-    })
-    calls.append(ToolCallRecord(tool="get_pod_logs", arguments={"cluster": request.cluster, "namespace": request.namespace, "pod_name": target_pod, "tail_lines": 50}, success=True, result_preview=as_json(logs)[:400], duration_ms=log_ms))
-    evidence.append(_as_evidence("get_pod_logs", logs))
+    route = route_after_pod_status(status)
+    logger.info(
+        "agent_routing mode=demo reason=%s terminal=%s",
+        route.reason,
+        route.terminal,
+    )
+    logs: dict[str, Any] = {"found": False, "lines": []}
+    if not route.terminal:
+        logs, log_ms = _run_demo_tool("get_pod_logs", {
+            "cluster": request.cluster,
+            "namespace": request.namespace,
+            "pod_name": target_pod,
+            "tail_lines": 50,
+        })
+        calls.append(ToolCallRecord(tool="get_pod_logs", arguments={"cluster": request.cluster, "namespace": request.namespace, "pod_name": target_pod, "tail_lines": 50}, success=True, result_preview=as_json(logs)[:400], duration_ms=log_ms))
+        evidence.append(_as_evidence("get_pod_logs", logs))
 
-    metrics, metrics_ms = _run_demo_tool("query_metrics", {
-        "cluster": request.cluster,
-        "namespace": request.namespace,
-        "pod_name": target_pod,
-    })
-    calls.append(ToolCallRecord(tool="query_metrics", arguments={"cluster": request.cluster, "namespace": request.namespace, "pod_name": target_pod}, success=True, result_preview=as_json(metrics)[:400], duration_ms=metrics_ms))
-    evidence.append(_as_evidence("query_metrics", metrics))
+        metrics, metrics_ms = _run_demo_tool("query_metrics", {
+            "cluster": request.cluster,
+            "namespace": request.namespace,
+            "pod_name": target_pod,
+        })
+        calls.append(ToolCallRecord(tool="query_metrics", arguments={"cluster": request.cluster, "namespace": request.namespace, "pod_name": target_pod}, success=True, result_preview=as_json(metrics)[:400], duration_ms=metrics_ms))
+        evidence.append(_as_evidence("query_metrics", metrics))
 
-    runbook_query = f"{request.question} {as_json(status)} {as_json(logs)}"
-    runbook, runbook_ms = _run_demo_tool("search_runbook", {"query": runbook_query})
-    calls.append(ToolCallRecord(tool="search_runbook", arguments={"query": runbook_query[:300]}, success=True, result_preview=as_json(runbook)[:400], duration_ms=runbook_ms))
-    evidence.append(_as_evidence("search_runbook", runbook))
+        runbook_query = f"{request.question} {as_json(status)} {as_json(logs)}"
+        runbook, runbook_ms = _run_demo_tool("search_runbook", {"query": runbook_query})
+        calls.append(ToolCallRecord(tool="search_runbook", arguments={"query": runbook_query[:300]}, success=True, result_preview=as_json(runbook)[:400], duration_ms=runbook_ms))
+        evidence.append(_as_evidence("search_runbook", runbook))
 
     if not status.get("found"):
         summary = f"没有在 Demo 数据中找到 Pod `{target_pod}`（namespace: `{request.namespace}`）。当前工具使用的是模拟数据，不代表真实集群状态。"
@@ -271,16 +312,8 @@ def run_demo_agent(request: DiagnoseRequest) -> DiagnosisResponse:
 
 
 def run_llm_agent(request: DiagnoseRequest) -> DiagnosisResponse:
-    """OpenAI-compatible Chat Completions tool-calling loop."""
+    """Run the LangGraph workflow with an OpenAI-compatible chat model."""
     run_started = time.perf_counter()
-
-    llm_call_count = 0
-    llm_latency_ms_total = 0.0
-
-    prompt_tokens_sum = 0
-    completion_tokens_sum = 0
-    total_tokens_sum = 0
-    token_usage_available = False
 
     key = llm_api_key()
     if not key:
@@ -296,251 +329,66 @@ def run_llm_agent(request: DiagnoseRequest) -> DiagnosisResponse:
         client_kwargs["base_url"] = llm_base_url()
     client = OpenAI(**client_kwargs)
 
+    pod_name = request.pod_name or "未指定，请先查询相关 Pod"
     user_prompt = (
         f"故障问题：{request.question}\n"
         f"集群：{request.cluster}\nNamespace：{request.namespace}\n"
-        f"目标 Pod：{request.pod_name or '未指定，请先查询相关 Pod'}\n"
+        f"目标 Pod：{pod_name}\n"
         "请使用只读工具调查，不要猜测工具结果。"
     )
-    messages: list[dict[str, Any]] = [
+    initial_messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
-    calls: list[ToolCallRecord] = []
-    evidence: list[EvidenceItem] = []
-    final_text = ""
-    status = "max_steps_reached"
-
-    # 第一步：强制查询 Pod 状态
-    status_arguments = {
-        "cluster": request.cluster,
-        "namespace": request.namespace,
-        "pod_name": request.pod_name,
-    }
-
-    pod_status = execute_and_record(
-        name="get_pod_status",
-        arguments=status_arguments,
-        messages=messages,
-        calls=calls,
-        evidence=evidence,
+    graph = build_diagnostic_graph(
+        request=request,
+        client=client,
+        model_name=llm_model(),
+        tool_schemas=LLM_TOOLS,
+        initial_messages=initial_messages,
+        execute_preflight=execute_and_record,
+        execute_timed=_execute_tool_timed,
+        make_evidence=_as_evidence,
+        route_after_status=route_after_pod_status,
+        make_preflight_arguments=preflight_arguments,
+        deny_tool_call=tool_call_denial,
     )
+    state = graph.invoke(
+        {
+            "request": request,
+            "client": client,
+            "model_name": llm_model(),
+            "tool_schemas": LLM_TOOLS,
+            "messages": initial_messages,
+            "calls": [],
+            "evidence": [],
+            "pod_status": None,
+            "final_text": "",
+            "status": "running",
+            "pending_tool_calls": [],
+            "llm_call_count": 0,
+            "llm_latency_ms_total": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "token_usage_available": False,
+        },
+        config={"recursion_limit": max(50, request.max_steps * 5 + 20)},
+    )
+    calls: list[ToolCallRecord] = state["calls"]
+    evidence: list[EvidenceItem] = state["evidence"]
+    route = state["route"]
+    if route.terminal:
+        return _not_found_response(request, calls, evidence, run_started)
 
-    # 第二步：根据 Pod 状态选择必要的诊断工具
-    if pod_status is not None:
-
-        if not pod_status.get("found", False):
-            logger.info(
-                "agent_routing reason=pod_not_found "
-                "skip_additional_diagnostics=true"
-            )
-
-        elif pod_status.get("last_termination_reason") == "OOMKilled":
-
-            # OOMKilled：必须检查内存监控指标
-            logger.info(
-                "agent_routing reason=OOMKilled next_tool=query_metrics"
-            )
-
-            execute_and_record(
-                name="query_metrics",
-                arguments={
-                    "cluster": request.cluster,
-                    "namespace": request.namespace,
-                    "pod_name": request.pod_name,
-                },
-                messages=messages,
-                calls=calls,
-                evidence=evidence,
-            )
-
-        elif pod_status.get("container_status") == "CrashLoopBackOff":
-
-            # 其他 CrashLoopBackOff：必须查询应用日志
-            logger.info(
-                "agent_routing reason=CrashLoopBackOff next_tool=get_pod_logs"
-            )
-
-            execute_and_record(
-                name="get_pod_logs",
-                arguments={
-                    "cluster": request.cluster,
-                    "namespace": request.namespace,
-                    "pod_name": request.pod_name,
-                    "tail_lines": 100,
-                },
-                messages=messages,
-                calls=calls,
-                evidence=evidence,
-            )
-
-    for step_index in range(request.max_steps):
-        llm_started = time.perf_counter()
-        try:
-            response = client.chat.completions.create(
-                model=llm_model(),
-                messages=messages,
-                tools=LLM_TOOLS,
-                tool_choice="auto",
-                max_completion_tokens=2048,
-                response_format={
-                    "type": "json_object",
-                }
-            )
-        except Exception as exc:
-            elapsed_ms = (
-                time.perf_counter() - llm_started
-            ) * 1000
-
-            logger.warning(
-                "agent_llm_call_failed step=%d error_type=%s "
-                "latency_ms=%.2f",
-                step_index + 1,
-                type(exc).__name__,
-                elapsed_ms,
-            )
-            raise
-        llm_elapsed_ms = (
-            time.perf_counter() - llm_started
-        ) * 1000
-
-        llm_call_count += 1
-        llm_latency_ms_total += llm_elapsed_ms
-
-        choice = response.choices[0]
-        message = choice.message
-        usage = getattr(response, "usage", None)
-
-        prompt_value = getattr(usage, "prompt_tokens", None)
-        completion_value = getattr(usage, "completion_tokens", None)
-        total_value = getattr(usage, "total_tokens", None)
-
-        if any(
-            value is not None
-            for value in (prompt_value, completion_value, total_value)
-        ):
-            token_usage_available = True
-
-            prompt_count = int(prompt_value or 0)
-            completion_count = int(completion_value or 0)
-
-            if total_value is None:
-                total_count = prompt_count + completion_count
-            else:
-                total_count = int(total_value)
-
-            prompt_tokens_sum += prompt_count
-            completion_tokens_sum += completion_count
-            total_tokens_sum += total_count
-
-        logger.info(
-            "agent_llm_call step=%d latency_ms=%.2f "
-            "finish_reason=%s tool_calls=%d usage_reported=%s "
-            "prompt_tokens=%d completion_tokens=%d total_tokens=%d",
-            step_index + 1,
-            llm_elapsed_ms,
-            getattr(choice, "finish_reason", "unknown"),
-            len(message.tool_calls or []),
-            usage is not None and token_usage_available,
-            int(prompt_value or 0),
-            int(completion_value or 0),
-            int(total_value or 0)
-            if total_value is not None
-            else int(prompt_value or 0) + int(completion_value or 0),
-        )
-
-        message = response.choices[0].message
-        assistant_message: dict[str, Any] = {"role": "assistant", "content": message.content or ""}
-        if message.tool_calls:
-            assistant_message["tool_calls"] = [tc.model_dump(exclude_none=True) for tc in message.tool_calls]
-        messages.append(assistant_message)
-
-        if not message.tool_calls:
-            if message.content and message.content.strip():
-                final_text = message.content
-                status = "completed"
-            else:
-                final_text = message.content or "模型没有返回文本内容。"
-                status = "no_final_answer"
-            break
-
-        for tool_call in message.tool_calls:
-            name = tool_call.function.name
-            arguments: dict[str, Any] = {}
-
-            tool_started = time.perf_counter()
-            tool_duration_ms: float | None = None
-            tool_error_type: str | None = None
-
-            try:
-                arguments = json.loads(tool_call.function.arguments or "{}")
-                if not isinstance(arguments, dict):
-                    raise ValueError("Tool arguments must be a JSON object")
-                # Fill in trusted request context when the model omits shared scope.
-                if name in {"get_pod_status", "get_pod_logs", "query_metrics"}:
-                    arguments.setdefault("cluster", request.cluster)
-                    arguments.setdefault("namespace", request.namespace)
-                if name in {"get_pod_logs", "query_metrics"}:
-                    arguments.setdefault("pod_name", request.pod_name)
-                result, tool_duration_ms, tool_error = (
-                    _execute_tool_timed(name, arguments)
-                )
-                if tool_error is not None:
-                    result = {
-                        "error": str(tool_error),
-                        "tool": name,
-                    }
-                    success = False
-                    tool_error_type = type(tool_error).__name__
-                else:
-                    success = True
-                    evidence.append(_as_evidence(name, result))
-            except Exception as exc:  # Surface tool errors to the model; don't crash the whole loop.
-                result = {"error": str(exc), "tool": name}
-                success = False
-                tool_error_type = type(exc).__name__
-
-                if tool_duration_ms is None:
-                    tool_duration_ms = (
-                        time.perf_counter() - tool_started
-                    ) * 1000
-
-            if tool_duration_ms is None:
-                tool_duration_ms = (
-                    time.perf_counter() - tool_started
-                ) * 1000
-
-            tool_duration_ms = round(tool_duration_ms, 2)
-
-            if success:
-                logger.info(
-                    "agent_tool mode=llm name=%s success=true latency_ms=%.2f",
-                    name,
-                    tool_duration_ms,
-                )
-            else:
-                logger.warning(
-                    "agent_tool mode=llm name=%s success=false "
-                    "error_type=%s latency_ms=%.2f",
-                    name,
-                    tool_error_type or "UnknownError",
-                    tool_duration_ms,
-                )
-            calls.append(ToolCallRecord(
-                tool=name,
-                arguments=arguments,
-                success=success,
-                result_preview=as_json(result)[:400],
-                duration_ms=tool_duration_ms,
-            ))
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,
-                "content": as_json(result),
-            })
-    else:
-        final_text = "达到本次诊断的最大步骤数，已停止继续调用工具。请查看已有证据并谨慎判断。"
-        status = "max_steps_reached"
+    final_text: str = state["final_text"]
+    status: str = state["status"]
+    llm_call_count = state["llm_call_count"]
+    llm_latency_ms_total = state["llm_latency_ms_total"]
+    prompt_tokens_sum = state["prompt_tokens"]
+    completion_tokens_sum = state["completion_tokens"]
+    total_tokens_sum = state["total_tokens"]
+    token_usage_available = state["token_usage_available"]
 
     # 检查模型原始 JSON 中的 recommendations
     raw_json_valid = False

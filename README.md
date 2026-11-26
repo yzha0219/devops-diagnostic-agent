@@ -141,7 +141,7 @@ docker compose -f dev/local-observability/docker-compose.yml down
 FastAPI /diagnose
     |
     v
-Agent Loop (demo 模式为确定性流程；llm 模式为模型 tool-calling 循环)
+LangGraph StateGraph（Demo 保持确定性流程；LLM 模式按图状态运行）
     |
     +--> get_pod_status   (模拟 Kubernetes)
     +--> get_pod_logs     (模拟日志)
@@ -151,6 +151,10 @@ Agent Loop (demo 模式为确定性流程；llm 模式为模型 tool-calling 循
     v
 汇总摘要、可能原因、建议、证据、工具调用记录
 ```
+
+### Agent 路由规则
+
+LLM 模式由 `app/agent_graph.py` 的 LangGraph `StateGraph` 编排，节点分别处理 Pod 状态、路由、前置查询、模型调用和工具执行；`app/routing.py` 提供路由规则。Pod 不存在时直接结束并停止后续查询；`OOMKilled` 必须先查指标；`CrashLoopBackOff` 必须先查日志；其他状态由模型根据证据选择只读工具。路由会阻止重复执行已成功的工具。`max_steps` 限制模型交互轮数，前置状态及必需诊断工具单独执行并计入工具调用指标。
 
 ## 下一阶段路线
 
