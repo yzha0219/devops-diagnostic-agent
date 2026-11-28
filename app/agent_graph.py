@@ -212,10 +212,17 @@ def build_diagnostic_graph(
                     success = False
                     error_type = "RoutingPolicyError"
                 else:
-                    if name in {"get_pod_status", "get_pod_logs", "query_metrics"}:
+                    if name == "get_active_alerts":
+                        # Alert lookups always stay within the trusted request scope.
+                        arguments.update({
+                            "cluster": request.cluster,
+                            "namespace": request.namespace,
+                            "pod_name": request.pod_name,
+                        })
+                    if name in {"get_pod_status", "get_pod_logs", "query_metrics", "get_active_alerts"}:
                         arguments.setdefault("cluster", request.cluster)
                         arguments.setdefault("namespace", request.namespace)
-                    if name in {"get_pod_logs", "query_metrics"}:
+                    if name in {"get_pod_logs", "query_metrics", "get_active_alerts"}:
                         arguments.setdefault("pod_name", request.pod_name)
                     result, duration_ms, error = execute_timed(name, arguments)
                     if error:

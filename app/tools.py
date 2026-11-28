@@ -128,6 +128,41 @@ RUNBOOKS = [
     },
 ]
 
+ALERT_FIXTURES: dict[str, list[dict[str, Any]]] = {
+    "payment-api-7d9c7d": [{
+        "name": "DatabaseAuthenticationFailure",
+        "state": "active",
+        "labels": {
+            "alertname": "DatabaseAuthenticationFailure",
+            "cluster": "prod-cluster",
+            "namespace": "default",
+            "pod": "payment-api-7d9c7d",
+            "severity": "critical",
+        },
+        "annotations": {
+            "summary": "Payment API database authentication failures",
+            "description": "Application logs report password authentication failures for app_user.",
+        },
+        "starts_at": "2026-10-18T10:02:13Z",
+    }],
+    "inventory-api-6f8c9d": [{
+        "name": "ContainerMemoryNearLimit",
+        "state": "active",
+        "labels": {
+            "alertname": "ContainerMemoryNearLimit",
+            "cluster": "prod-cluster",
+            "namespace": "default",
+            "pod": "inventory-api-6f8c9d",
+            "severity": "warning",
+        },
+        "annotations": {
+            "summary": "Inventory API memory usage near its container limit",
+            "description": "Memory usage reached 97.8% during the alert window.",
+        },
+        "starts_at": "2026-10-18T11:02:15Z",
+    }],
+}
+
 
 def get_pod_status(cluster: str, namespace: str = "default", pod_name: str | None = None) -> dict[str, Any]:
     """Return pod status. Demo data only; cluster is echoed for context."""
@@ -159,6 +194,25 @@ def query_metrics(cluster: str, namespace: str, pod_name: str) -> dict[str, Any]
     return {"cluster": cluster, "namespace": namespace, "pod_name": pod_name, "found": True, **metrics}
 
 
+def get_active_alerts(cluster: str, namespace: str, pod_name: str | None = None) -> dict[str, Any]:
+    """Return matching active alert fixtures for offline demo mode."""
+    alerts = ALERT_FIXTURES.get(pod_name or "", [])
+    matches = [
+        alert for alert in alerts
+        if alert["labels"].get("cluster") == cluster
+        and alert["labels"].get("namespace") == namespace
+    ]
+    return {
+        "cluster": cluster,
+        "namespace": namespace,
+        "pod_name": pod_name,
+        "found": bool(matches),
+        "count": len(matches),
+        "truncated": False,
+        "alerts": matches,
+    }
+
+
 def search_runbook(query: str) -> dict[str, Any]:
     """A tiny keyword-based runbook search for the MVP (not embedding-based RAG yet)."""
     lowered = query.lower()
@@ -181,6 +235,7 @@ TOOL_FUNCTIONS = {
     "get_pod_status": lambda **kwargs: _selected_backend("get_pod_status", **kwargs),
     "get_pod_logs": lambda **kwargs: _selected_backend("get_pod_logs", **kwargs),
     "query_metrics": lambda **kwargs: _selected_backend("query_metrics", **kwargs),
+    "get_active_alerts": lambda **kwargs: _selected_backend("get_active_alerts", **kwargs),
     "search_runbook": search_runbook,
 }
 
@@ -188,7 +243,7 @@ TOOL_FUNCTIONS = {
 def _selected_backend(name: str, **kwargs: Any) -> dict[str, Any]:
     if data_source_mode() == "demo":
         return {"get_pod_status": get_pod_status, "get_pod_logs": get_pod_logs,
-                "query_metrics": query_metrics}[name](**kwargs)
+                "query_metrics": query_metrics, "get_active_alerts": get_active_alerts}[name](**kwargs)
     from app import real_data
     return getattr(real_data, name)(**kwargs)
 
@@ -246,6 +301,23 @@ LLM_TOOLS = [
                     "cluster": {"type": "string"},
                     "namespace": {"type": "string"},
                     "pod_name": {"type": "string"},
+                },
+                "required": ["cluster", "namespace", "pod_name"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_active_alerts",
+            "description": "查询 Grafana 中与集群、namespace、Pod 匹配的活跃告警，只读；告警是线索，不可单独作为根因结论。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "cluster": {"type": "string", "description": "集群名称"},
+                    "namespace": {"type": "string", "description": "Kubernetes namespace"},
+                    "pod_name": {"type": "string", "description": "Pod 名称"},
                 },
                 "required": ["cluster", "namespace", "pod_name"],
                 "additionalProperties": False,

@@ -14,17 +14,24 @@ class RoutePlan:
     terminal: bool = False
 
 
-def route_after_pod_status(status: dict[str, Any] | None) -> RoutePlan:
+def route_after_pod_status(
+    status: dict[str, Any] | None,
+    *,
+    include_alerts: bool = False,
+) -> RoutePlan:
     """Choose mandatory follow-up tools and whether diagnosis can continue."""
     if status is None:
-        return RoutePlan(reason="pod_status_unavailable")
+        tools = ("get_active_alerts",) if include_alerts else ()
+        return RoutePlan(reason="pod_status_unavailable", required_tools=tools)
     if not status.get("found", False):
         return RoutePlan(reason="pod_not_found", terminal=True)
+    alert_tool = ("get_active_alerts",) if include_alerts else ()
     if status.get("last_termination_reason") == "OOMKilled":
-        return RoutePlan(reason="oom_killed", required_tools=("query_metrics",))
+        return RoutePlan(reason="oom_killed", required_tools=alert_tool + ("query_metrics",))
     if status.get("container_status") == "CrashLoopBackOff":
-        return RoutePlan(reason="crash_loop", required_tools=("get_pod_logs",))
-    return RoutePlan(reason="no_required_follow_up")
+        return RoutePlan(reason="crash_loop", required_tools=alert_tool + ("get_pod_logs",))
+    return RoutePlan(reason="active_alerts" if include_alerts else "no_required_follow_up",
+                     required_tools=alert_tool)
 
 
 def preflight_arguments(tool_name: str, request: Any) -> dict[str, Any]:
@@ -36,7 +43,7 @@ def preflight_arguments(tool_name: str, request: Any) -> dict[str, Any]:
     }
     if tool_name == "get_pod_logs":
         return {**common, "tail_lines": 100}
-    if tool_name == "query_metrics":
+    if tool_name in {"query_metrics", "get_active_alerts"}:
         return common
     raise ValueError(f"Unsupported preflight tool: {tool_name}")
 

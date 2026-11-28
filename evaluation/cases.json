@@ -18,6 +18,7 @@
       "get_pod_status",
       "get_pod_logs",
       "query_metrics",
+      "get_active_alerts",
       "search_runbook"
     ],
 
@@ -95,6 +96,7 @@
             "get_pod_status",
             "get_pod_logs",
             "query_metrics",
+      "get_active_alerts",
             "search_runbook"
         ],
 

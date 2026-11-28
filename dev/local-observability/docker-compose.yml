@@ -21,6 +21,14 @@ services:
     ports:
       - "13100:3100"
 
+  grafana-mock:
+    image: python:3.12-alpine
+    command: ["python", "/srv/grafana_mock.py"]
+    ports:
+      - "13000:3000"
+    volumes:
+      - ./grafana_mock.py:/srv/grafana_mock.py:ro
+
   kubernetes-mock:
     image: python:3.12-alpine
     command: ["python", "/srv/kubernetes_mock.py"]

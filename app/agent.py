@@ -6,7 +6,7 @@ import time
 from typing import Any
 
 
-from app.config import llm_api_key, llm_base_url, llm_model
+from app.config import grafana_url, llm_api_key, llm_base_url, llm_model
 from app.schemas import AgentMetrics, DiagnoseRequest, DiagnosisResponse, EvidenceItem, ToolCallRecord
 from app.agent_graph import build_diagnostic_graph
 from app.routing import preflight_arguments, route_after_pod_status, tool_call_denial
@@ -48,6 +48,7 @@ SYSTEM_PROMPT = """你是一个谨慎的 DevOps 故障诊断助手。
 21. 如果已经检测到 CrashLoopBackOff，应结合应用日志寻找启动失败原因。
 22. 如果现有证据不足，可以继续调用其他工具。
 23. 不要在没有证据的情况下声称故障已经确认。
+24. 如果提供了 Grafana 活跃告警，应将其与 Pod 状态、日志和指标按时间及标签交叉验证；告警本身不等于根因确认。
 """
 
 
@@ -56,6 +57,7 @@ def _as_evidence(tool_name: str, result: dict[str, Any]) -> EvidenceItem:
         "get_pod_status": "Kubernetes Pod 状态",
         "get_pod_logs": "Pod 近期日志",
         "query_metrics": "监控指标",
+        "get_active_alerts": "Grafana 活跃告警",
         "search_runbook": "运维手册检索结果",
     }
     return EvidenceItem(source=tool_name, title=labels.get(tool_name, tool_name), details=as_json(result))
@@ -340,16 +342,22 @@ def run_llm_agent(request: DiagnoseRequest) -> DiagnosisResponse:
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
+    tool_schemas = [
+        tool for tool in LLM_TOOLS
+        if grafana_url() or tool["function"]["name"] != "get_active_alerts"
+    ]
     graph = build_diagnostic_graph(
         request=request,
         client=client,
         model_name=llm_model(),
-        tool_schemas=LLM_TOOLS,
+        tool_schemas=tool_schemas,
         initial_messages=initial_messages,
         execute_preflight=execute_and_record,
         execute_timed=_execute_tool_timed,
         make_evidence=_as_evidence,
-        route_after_status=route_after_pod_status,
+        route_after_status=lambda status: route_after_pod_status(
+            status, include_alerts=bool(grafana_url())
+        ),
         make_preflight_arguments=preflight_arguments,
         deny_tool_call=tool_call_denial,
     )
@@ -358,7 +366,7 @@ def run_llm_agent(request: DiagnoseRequest) -> DiagnosisResponse:
             "request": request,
             "client": client,
             "model_name": llm_model(),
-            "tool_schemas": LLM_TOOLS,
+            "tool_schemas": tool_schemas,
             "messages": initial_messages,
             "calls": [],
             "evidence": [],

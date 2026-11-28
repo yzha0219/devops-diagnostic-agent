@@ -9,6 +9,7 @@
 - `demo` 模式：无 API Key 也能运行，用固定演示数据走完工具调用链路。
 - `llm` 模式：可选接入支持 OpenAI-compatible Chat Completions + tool calling 的模型服务。
 - 数据源默认使用 `demo` fixture；可配置为 `real`，只读查询 Kubernetes、Prometheus，并可选使用 Loki 查询日志。
+- 可选配置 Grafana 后，LLM 诊断会先读取与目标 Pod 相关的活跃告警，并把告警作为独立证据。
 - 工具白名单、基础参数限制、最大 Agent 步骤数。
 - pytest 自动化测试。
 
@@ -107,7 +108,7 @@ uvicorn app.main:app --reload
 
 Prometheus 指标查询使用项目内的默认 PromQL 模板，按 `namespace` 与 `pod` 标签筛选。不同集群的指标名或标签可能不同，可用 `PROMQL_CPU_USAGE_CORES`、`PROMQL_MEMORY_USAGE_BYTES`、`PROMQL_HTTP_5XX_RATE_PER_SECOND` 和 `PROMQL_REQUEST_RATE_PER_SECOND` 覆盖查询。若配置 Loki，Pod 日志会从 Loki 查询；否则从 Kubernetes Pod 日志 API 查询。
 
-Prometheus、Loki 可分别配置 `PROMETHEUS_TOKEN` / `LOKI_TOKEN`；也可设置共享的 `OBSERVABILITY_TOKEN`。网络超时由 `OBSERVABILITY_TIMEOUT_SECONDS` 控制（1–30 秒）。LLM 模式使用所选数据源，Demo 模式始终使用 fixture。真实模式仅包含只读查询，不应向 Agent 授予集群写权限。
+Prometheus、Loki、Grafana 可分别配置 `PROMETHEUS_TOKEN` / `LOKI_TOKEN` / `GRAFANA_TOKEN`；也可设置共享的 `OBSERVABILITY_TOKEN`。Grafana 使用服务账号 Token 和内置 Alertmanager 的只读告警接口；令牌只需具备读取告警实例的权限。默认 Alertmanager UID 为 `grafana`，如使用其他 UID 可通过 `GRAFANA_ALERTMANAGER_UID` 指定。网络超时由 `OBSERVABILITY_TIMEOUT_SECONDS` 控制（1–30 秒）。LLM 模式在配置 `GRAFANA_URL` 后会先查活跃告警；未配置时跳过此步骤。当前是诊断时拉取告警作为上下文，不会由 Grafana webhook 自动触发诊断。Demo 数据源使用 fixture。真实模式仅包含只读查询，不应向 Agent 授予集群写权限。
 
 ## 7. Docker 运行
 
@@ -118,7 +119,7 @@ docker run --rm -p 8000:8000 devops-diagnostic-agent
 
 ## 8. 本地真实数据源适配器测试
 
-本地测试栈位于 `dev/local-observability`，包含 Prometheus、Loki、固定指标 exporter 和 Kubernetes API 测试替身；它不会访问真实集群。启动后，在项目根目录运行：
+本地测试栈位于 `dev/local-observability`，包含 Prometheus、Loki、Grafana Alertmanager API 测试替身、固定指标 exporter 和 Kubernetes API 测试替身；它不会访问真实集群。启动后，在项目根目录运行：
 
 ```bash
 docker compose -f dev/local-observability/docker-compose.yml up -d
@@ -126,7 +127,7 @@ docker compose -f dev/local-observability/docker-compose.yml up -d
 pytest -q
 ```
 
-Prometheus、Loki 和 Kubernetes 测试 API 分别映射到本机 `19090`、`13100` 和 `18001`。测试通过后可用以下命令停止并清理容器：
+Prometheus、Loki、Grafana API 和 Kubernetes 测试 API 分别映射到本机 `19090`、`13100`、`13000` 和 `18001`。测试通过后可用以下命令停止并清理容器：
 
 ```bash
 docker compose -f dev/local-observability/docker-compose.yml down
@@ -144,6 +145,7 @@ FastAPI /diagnose
 LangGraph StateGraph（Demo 保持确定性流程；LLM 模式按图状态运行）
     |
     +--> get_pod_status   (模拟 Kubernetes)
+    +--> get_active_alerts (可选 Grafana 告警)
     +--> get_pod_logs     (模拟日志)
     +--> query_metrics    (模拟 Prometheus)
     +--> search_runbook   (关键词运维手册检索)
@@ -154,7 +156,7 @@ LangGraph StateGraph（Demo 保持确定性流程；LLM 模式按图状态运行
 
 ### Agent 路由规则
 
-LLM 模式由 `app/agent_graph.py` 的 LangGraph `StateGraph` 编排，节点分别处理 Pod 状态、路由、前置查询、模型调用和工具执行；`app/routing.py` 提供路由规则。Pod 不存在时直接结束并停止后续查询；`OOMKilled` 必须先查指标；`CrashLoopBackOff` 必须先查日志；其他状态由模型根据证据选择只读工具。路由会阻止重复执行已成功的工具。`max_steps` 限制模型交互轮数，前置状态及必需诊断工具单独执行并计入工具调用指标。
+LLM 模式由 `app/agent_graph.py` 的 LangGraph `StateGraph` 编排，节点分别处理 Pod 状态、路由、前置查询、模型调用和工具执行；`app/routing.py` 提供路由规则。Pod 不存在时直接结束并停止后续查询；配置 Grafana 时先查活跃告警；`OOMKilled` 必须查指标；`CrashLoopBackOff` 必须查日志；其他状态由模型根据证据选择只读工具。路由会阻止重复执行已成功的工具。`max_steps` 限制模型交互轮数，前置查询单独执行并计入工具调用指标。
 
 ## 下一阶段路线
 

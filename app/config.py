@@ -45,6 +45,14 @@ def loki_url() -> str | None:
     return os.getenv("LOKI_URL", "").rstrip("/") or None
 
 
+def grafana_url() -> str | None:
+    return os.getenv("GRAFANA_URL", "").rstrip("/") or None
+
+
+def grafana_alertmanager_uid() -> str:
+    return os.getenv("GRAFANA_ALERTMANAGER_UID", "grafana").strip() or "grafana"
+
+
 def observability_token(service: str) -> str | None:
     return os.getenv(f"{service.upper()}_TOKEN") or os.getenv("OBSERVABILITY_TOKEN")
 

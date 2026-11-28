@@ -8,7 +8,14 @@ from urllib.parse import quote
 
 import httpx
 
-from app.config import loki_url, observability_timeout_seconds, observability_token, prometheus_url
+from app.config import (
+    grafana_alertmanager_uid,
+    grafana_url,
+    loki_url,
+    observability_timeout_seconds,
+    observability_token,
+    prometheus_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +127,80 @@ def query_metrics(cluster: str, namespace: str, pod_name: str) -> dict[str, Any]
             results[key] = float(values[0]["value"][1]) if values else None
     return {"cluster": cluster, "namespace": namespace, "pod_name": pod_name,
             "found": any(value is not None for value in results.values()), "window": "5m", **results}
+
+
+def get_active_alerts(cluster: str, namespace: str, pod_name: str | None = None) -> dict[str, Any]:
+    """Read active Grafana Alertmanager alerts and keep only relevant labels."""
+    endpoint = grafana_url()
+    if not endpoint:
+        raise RuntimeError("查询 Grafana 告警需要配置 GRAFANA_URL")
+    alertmanager_uid = quote(grafana_alertmanager_uid(), safe="")
+    url = f"{endpoint}/api/alertmanager/{alertmanager_uid}/api/v2/alerts"
+    params = {"active": "true", "silenced": "false", "inhibited": "false"}
+    with _client() as client:
+        response = client.get(url, params=params, headers=_headers("grafana"))
+        response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, list):
+        raise RuntimeError("Grafana alerts API returned an unexpected response")
+
+    selected: list[dict[str, Any]] = []
+    for alert in payload:
+        if not isinstance(alert, dict):
+            continue
+        labels = alert.get("labels") or {}
+        if not isinstance(labels, dict) or not _alert_matches_scope(labels, cluster, namespace, pod_name):
+            continue
+        annotations = alert.get("annotations") or {}
+        if not isinstance(annotations, dict):
+            annotations = {}
+        safe_annotations = {
+            key: str(annotations[key])[:1000]
+            for key in ("summary", "description", "message", "runbook_url", "dashboard_url", "panel_url")
+            if annotations.get(key)
+        }
+        safe_labels = {str(key)[:128]: str(value)[:256] for key, value in list(labels.items())[:30]}
+        status = alert.get("status") or {}
+        selected.append({
+            "name": safe_labels.get("alertname") or safe_labels.get("alert_name") or "unnamed",
+            "labels": safe_labels,
+            "annotations": safe_annotations,
+            "state": status.get("state", "active") if isinstance(status, dict) else "active",
+            "starts_at": alert.get("startsAt"),
+            "updated_at": alert.get("updatedAt"),
+            "generator_url": str(alert.get("generatorURL", ""))[:1000],
+        })
+
+    cap = 20
+    return {
+        "cluster": cluster,
+        "namespace": namespace,
+        "pod_name": pod_name,
+        "found": bool(selected),
+        "count": min(len(selected), cap),
+        "truncated": len(selected) > cap,
+        "alerts": selected[:cap],
+    }
+
+
+def _alert_matches_scope(
+    labels: dict[str, Any],
+    cluster: str,
+    namespace: str,
+    pod_name: str | None,
+) -> bool:
+    scopes = (
+        (cluster, ("cluster", "cluster_name", "k8s_cluster")),
+        (namespace, ("namespace", "kubernetes_namespace", "k8s_namespace")),
+        (pod_name, ("pod", "pod_name", "k8s_pod")),
+    )
+    for expected, aliases in scopes:
+        if expected is None:
+            continue
+        actual = next((labels[key] for key in aliases if labels.get(key) not in (None, "")), None)
+        if actual is not None and str(actual) != expected:
+            return False
+    return True
 
 
 def _prom_escape(value: str) -> str:
