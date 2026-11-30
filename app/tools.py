@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 import logging
 from app.config import data_source_mode
+from app.rag import search_knowledge_base
 
 logger = logging.getLogger(__name__)
 
@@ -96,38 +97,6 @@ METRIC_FIXTURES: dict[str, dict[str, Any]] = {
     },
 }
 
-RUNBOOKS = [
-    {
-        "title": "CrashLoopBackOff 基础排查",
-        "keywords": ["crashloopbackoff", "restart", "启动失败", "重启", "exit code"],
-        "content": (
-            "先检查 Pod events、容器退出码和上一轮容器日志。区分应用启动异常、"
-            "配置错误、依赖不可用和资源不足。先收集证据，不要直接删除 Pod 或修改生产配置。"
-        ),
-    },
-    {
-        "title": "数据库认证失败排查",
-        "keywords": ["password authentication", "database", "数据库", "password", "app_user", "认证失败"],
-        "content": (
-            "核对应用引用的 Secret 名称、目标数据库用户名以及凭据轮换记录；"
-            "不要在日志、聊天记录或工单中输出明文密码。先确认是否发生过 Secret 更新或数据库账号轮换，"
-            "再由授权人员按变更流程处理。"
-        ),
-    },
-    {
-        "title": "高 CPU / 内存排查",
-        "keywords": ["cpu", "memory", "内存", "资源", "oom", "性能"],
-        "content": (
-            "排查 CPU 或内存资源问题时，应结合 Prometheus 指标、"
-            "容器退出原因和 Kubernetes Events。"
-            "如果容器出现 OOMKilled，应检查内存使用峰值、"
-            "容器 memory limit、内存申请量、近期流量变化和应用内存泄漏。"
-            "不要仅凭退出码 137 判断为 OOM。"
-            "调整资源配额或发布修复必须经过影响评估和变更审批。"
-        ),
-    },
-]
-
 ALERT_FIXTURES: dict[str, list[dict[str, Any]]] = {
     "payment-api-7d9c7d": [{
         "name": "DatabaseAuthenticationFailure",
@@ -214,21 +183,8 @@ def get_active_alerts(cluster: str, namespace: str, pod_name: str | None = None)
 
 
 def search_runbook(query: str) -> dict[str, Any]:
-    """A tiny keyword-based runbook search for the MVP (not embedding-based RAG yet)."""
-    lowered = query.lower()
-    ranked: list[tuple[int, dict[str, Any]]] = []
-    for runbook in RUNBOOKS:
-        score = sum(1 for keyword in runbook["keywords"] if keyword.lower() in lowered)
-        if score:
-            ranked.append((score, runbook))
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    return {
-        "query": query,
-        "results": [
-            {"title": item["title"], "content": item["content"], "score": score}
-            for score, item in ranked[:3]
-        ],
-    }
+    """Retrieve source-cited chunks from the local runbook knowledge base."""
+    return search_knowledge_base(query)
 
 
 TOOL_FUNCTIONS = {
@@ -328,7 +284,7 @@ LLM_TOOLS = [
         "type": "function",
         "function": {
             "name": "search_runbook",
-            "description": "按故障现象搜索本地运维手册；传入错误信息或故障关键词。只读。",
+            "description": "使用本地 TF-IDF 检索运维 Markdown 知识库；返回相关段落及文件、章节来源。资料用于排查参考，不代表实时集群状态。只读。",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},

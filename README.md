@@ -5,7 +5,7 @@
 ## 当前功能
 
 - FastAPI HTTP API 与一个简单的中文网页。
-- 4 个只读工具：Pod 状态、Pod 日志、监控指标、运维手册检索。
+- 5 个只读工具：Pod 状态、Pod 日志、监控指标、Grafana 告警和运维知识库检索。
 - `demo` 模式：无 API Key 也能运行，用固定演示数据走完工具调用链路。
 - `llm` 模式：可选接入支持 OpenAI-compatible Chat Completions + tool calling 的模型服务。
 - 数据源默认使用 `demo` fixture；可配置为 `real`，只读查询 Kubernetes、Prometheus，并可选使用 Loki 查询日志。
@@ -13,7 +13,7 @@
 - 工具白名单、基础参数限制、最大 Agent 步骤数。
 - pytest 自动化测试。
 
-> `search_runbook` 目前是关键词检索，只是为了让 MVP 依赖少、便于理解；它还不是基于 Embedding 的完整 RAG。下一阶段再加入真正的向量检索。
+> `search_runbook` 使用本地 TF-IDF 稀疏向量检索 Markdown 运维手册，并把相关段落、文件和章节来源交给 Agent 作为生成上下文。此实现无需外部模型或向量数据库；语义召回能力有限，后续可替换为 Embedding 向量检索。
 
 ## 环境要求
 
@@ -148,7 +148,7 @@ LangGraph StateGraph（Demo 保持确定性流程；LLM 模式按图状态运行
     +--> get_active_alerts (可选 Grafana 告警)
     +--> get_pod_logs     (模拟日志)
     +--> query_metrics    (模拟 Prometheus)
-    +--> search_runbook   (关键词运维手册检索)
+    +--> search_runbook   (本地 TF-IDF 运维知识库检索，返回来源)
     |
     v
 汇总摘要、可能原因、建议、证据、工具调用记录
@@ -162,7 +162,13 @@ LLM 模式由 `app/agent_graph.py` 的 LangGraph `StateGraph` 编排，节点分
 
 1. 用 `kubectl` 或 Kubernetes Python client 实现只读的真实 Pod 查询。
 2. 对接 Prometheus HTTP API 和日志平台查询 API。
-3. 用 Embedding + Chroma / FAISS 替换关键词手册检索，加入 RAG 评测。
+3. 为本地 RAG 增加检索评测；按需要再接入 Embedding 与向量数据库以提升语义召回。
 4. 增加可观测性：每个请求的耗时、模型用量、工具失败率和 trace ID。
 5. 建立 30–50 个故障案例，量化工具选择成功率、诊断正确率、延迟和成本。
 6. 任何重启、删除、修改配置等写操作都应保持关闭，直到有明确的权限、审计和人工审批设计。
+
+### 本地 RAG 知识库
+
+将运维手册以 Markdown 文件放在 `knowledge/runbooks/`。检索器按标题和章节切分段落，使用中文字符 n-gram 与英文词项构建 TF-IDF 稀疏向量，并在本地计算相似度；每条结果包含 `source`、`section` 和 `chunk_id`，可用于在诊断建议中引用。无需下载模型或启动向量数据库。修改手册后下次检索会重新读取文件。
+
+检索结果是一般运维知识，不代表当前集群观测；Agent 应继续以 Kubernetes、Prometheus、日志和 Grafana 工具结果作为实时证据。该轻量检索适合当前小型知识库，若文档量或同义表达召回要求提高，再评估 Embedding 检索。
