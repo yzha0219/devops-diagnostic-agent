@@ -139,3 +139,22 @@ def test_invalid_report_requires_formatter():
     }, ensure_ascii=False)
 
     assert is_valid_final_report(report) is False
+
+def test_requested_tools_honours_explicit_user_intent():
+    from app.routing import requested_tools
+
+    assert requested_tools("请检查日志和监控指标") == ("get_pod_logs", "query_metrics")
+    assert requested_tools("只看 CPU 和内存使用率，不需要查看日志。") == ("query_metrics",)
+    assert requested_tools("再根据证据决定是否查询日志和监控指标。") == ()
+    assert requested_tools("不要继续查询日志和指标") == ()
+
+
+def test_running_unhealthy_pod_requires_logs_and_user_request_adds_metrics():
+    from app.routing import route_after_pod_status
+
+    status = {"found": True, "container_status": "Running", "ready": False, "restart_count": 0}
+    assert route_after_pod_status(status).required_tools == ("get_pod_logs",)
+    plan = route_after_pod_status(status, question="请检查日志和监控指标")
+    assert plan.required_tools == ("get_pod_logs", "query_metrics")
+    healthy = {"found": True, "container_status": "Running", "ready": True, "restart_count": 0}
+    assert route_after_pod_status(healthy).required_tools == ()
