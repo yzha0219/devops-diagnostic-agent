@@ -37,8 +37,8 @@ textarea,input,select,button{font:inherit;padding:9px;border:1px solid #bbb;bord
 .note{padding:12px;background:#fff6dd;border-radius:8px}
 </style></head><body>
 <h1>DevOps 故障诊断 Agent</h1>
-<p>第一版使用模拟 Kubernetes、监控和日志数据。不会连接或修改真实集群。</p>
-<div class="note">默认选择 Demo 模式即可直接运行；LLM 模式需要先配置 .env。</div>
+<p>Demo 使用模拟数据；配置 DATA_SOURCE_MODE=real 后，LLM 模式可查询已配置的只读 Kubernetes、Prometheus 和 Loki 数据源。</p>
+<div class="note">默认使用 Demo 数据。真实数据源需要先配置 .env 和只读访问权限；LLM 模式还需要配置模型 API。</div>
 <label for="question">故障现象</label><textarea id="question" rows="3">payment-api 为什么频繁重启？请检查状态、日志、指标并查找处理手册。</textarea>
 <label for="cluster">集群名称</label><input id="cluster" value="prod-cluster">
 <label for="namespace">Namespace</label><input id="namespace" value="default">
