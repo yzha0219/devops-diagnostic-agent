@@ -627,6 +627,239 @@ def run_llm_agent(request: DiagnoseRequest) -> DiagnosisResponse:
     )
 
 
+def _extract_rag_chunks(evidence_items: list[EvidenceItem]) -> list[dict[str, Any]]:
+    chunks: list[dict[str, Any]] = []
+    for item in evidence_items:
+        if item.source != "search_runbook":
+            continue
+        try:
+            payload = json.loads(item.details)
+            for hit in payload.get("results") or []:
+                chunks.append(hit)
+        except Exception:
+            continue
+    return chunks
+
+
+def _node_step_summary(node_name: str, update: dict[str, Any], new_calls: list[ToolCallRecord]) -> str:
+    if node_name == "get_pod_status":
+        status = update.get("pod_status") or {}
+        if not status.get("found"):
+            return f"未找到目标 Pod（{status.get('pod_name', '')}）"
+        return f"状态={status.get('container_status', 'unknown')}，ready={status.get('ready')}，重启={status.get('restart_count', 0)}"
+    if node_name == "select_route":
+        route = update.get("route")
+        if route is None:
+            return "已完成路由决策"
+        if route.terminal:
+            return f"触发短路终止（{route.reason}，0 次 LLM 调用）"
+        if route.required_tools:
+            return f"确定性前置路由（{route.reason}）：{', '.join(route.required_tools)}"
+        return f"路由策略：{route.reason}，直接进入模型推理"
+    if node_name == "preflight":
+        names = [c.tool for c in new_calls]
+        return f"前置取证完成：{', '.join(names)}" if names else "前置取证完成"
+    if node_name == "not_found":
+        return "Pod 不存在，直接生成确定性未找到报告"
+    if node_name == "call_model":
+        pending = update.get("pending_tool_calls") or []
+        if pending:
+            names = [getattr(getattr(c, "function", None), "name", "tool") for c in pending]
+            return f"第 {update.get('llm_call_count', 1)} 轮推理：请求调用 {', '.join(names)}"
+        return f"第 {update.get('llm_call_count', 1)} 轮推理完成：生成结构化诊断报告"
+    if node_name == "execute_tools":
+        names = [f"{c.tool}({'成功' if c.success else '拦截/失败'})" for c in new_calls]
+        return f"工具执行：{', '.join(names)}" if names else "工具执行完成"
+    if node_name == "finish_at_step_limit":
+        return "达到最大步骤上限，已安全熔断结束"
+    return node_name
+
+
+def run_agent_stream(request: DiagnoseRequest):
+    """Yield incremental diagnostic step events followed by the final DiagnosisResponse."""
+    if request.mode == "demo":
+        response = run_demo_agent(request)
+        yield {"type": "step", "node": "start", "detail": "启动 Demo 离线确定性诊断流程", "tools": [], "rag_chunks": []}
+        for call in response.tool_calls:
+            matched_evidence = [e for e in response.evidence if e.source == call.tool]
+            rag_chunks = _extract_rag_chunks(matched_evidence) if call.tool == "search_runbook" else []
+            yield {
+                "type": "step",
+                "node": call.tool,
+                "detail": f"执行只读工具 {call.tool}（{call.duration_ms} ms）",
+                "tools": [call.model_dump()],
+                "rag_chunks": rag_chunks,
+            }
+        yield {"type": "final", "response": response.model_dump()}
+        return
+
+    run_started = time.perf_counter()
+    key = llm_api_key()
+    if not key:
+        raise ValueError("缺少 LLM_API_KEY。请复制 .env.example 为 .env 并配置模型 API Key，或使用 mode='demo'。")
+    try:
+        from openai import OpenAI
+    except ImportError as exc:
+        raise ValueError("LLM 模式需要安装 openai 依赖：pip install openai") from exc
+
+    client_kwargs: dict[str, Any] = {"api_key": key, "timeout": 45.0, "max_retries": 1}
+    if llm_base_url():
+        client_kwargs["base_url"] = llm_base_url()
+    client = OpenAI(**client_kwargs)
+
+    pod_name = request.pod_name or "未指定，请先查询相关 Pod"
+    user_prompt = (
+        f"故障问题：{request.question}\n"
+        f"集群：{request.cluster}\nNamespace：{request.namespace}\n"
+        f"目标 Pod：{pod_name}\n"
+        "请使用只读工具调查，不要猜测工具结果。"
+    )
+    initial_messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+    tool_schemas = [
+        tool for tool in LLM_TOOLS
+        if grafana_url() or tool["function"]["name"] != "get_active_alerts"
+    ]
+    graph = build_diagnostic_graph(
+        request=request,
+        client=client,
+        model_name=llm_model(),
+        tool_schemas=tool_schemas,
+        initial_messages=initial_messages,
+        execute_preflight=execute_and_record,
+        execute_timed=_execute_tool_timed,
+        make_evidence=_as_evidence,
+        route_after_status=lambda status: route_after_pod_status(
+            status, include_alerts=bool(grafana_url()), question=request.question
+        ),
+        make_preflight_arguments=preflight_arguments,
+        deny_tool_call=tool_call_denial,
+    )
+    state: dict[str, Any] = {
+        "request": request,
+        "client": client,
+        "model_name": llm_model(),
+        "tool_schemas": tool_schemas,
+        "messages": initial_messages,
+        "calls": [],
+        "evidence": [],
+        "pod_status": None,
+        "final_text": "",
+        "status": "running",
+        "pending_tool_calls": [],
+        "llm_call_count": 0,
+        "llm_latency_ms_total": 0.0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "token_usage_available": False,
+    }
+    yield {"type": "step", "node": "start", "detail": f"启动 LangGraph 诊断工作流（模型：{llm_model()}）", "tools": [], "rag_chunks": []}
+    seen_calls = 0
+    seen_evidence = 0
+    for chunk in graph.stream(
+        state,
+        config={"recursion_limit": max(50, request.max_steps * 5 + 20)},
+        stream_mode="updates",
+    ):
+        for node_name, update in chunk.items():
+            if isinstance(update, dict):
+                state.update(update)
+            all_calls: list[ToolCallRecord] = state.get("calls", [])
+            all_evidence: list[EvidenceItem] = state.get("evidence", [])
+            new_calls = all_calls[seen_calls:]
+            new_evidence = all_evidence[seen_evidence:]
+            seen_calls = len(all_calls)
+            seen_evidence = len(all_evidence)
+            yield {
+                "type": "step",
+                "node": node_name,
+                "detail": _node_step_summary(node_name, update if isinstance(update, dict) else {}, new_calls),
+                "tools": [c.model_dump() for c in new_calls],
+                "rag_chunks": _extract_rag_chunks(new_evidence),
+            }
+
+    calls: list[ToolCallRecord] = state["calls"]
+    evidence: list[EvidenceItem] = state["evidence"]
+    route = state["route"]
+    if route.terminal:
+        response = _not_found_response(request, calls, evidence, run_started)
+        yield {"type": "final", "response": response.model_dump()}
+        return
+
+    final_text: str = state["final_text"]
+    status: str = state["status"]
+    llm_call_count = state["llm_call_count"]
+    llm_latency_ms_total = state["llm_latency_ms_total"]
+    prompt_tokens_sum = state["prompt_tokens"]
+    completion_tokens_sum = state["completion_tokens"]
+    total_tokens_sum = state["total_tokens"]
+    token_usage_available = state["token_usage_available"]
+
+    report_is_valid = is_valid_final_report(final_text, min_recommendations=2)
+    if status == "completed" and not report_is_valid:
+        yield {"type": "step", "node": "formatter", "detail": "首轮 JSON 校验未通过，触发结构化报告兜底格式化", "tools": [], "rag_chunks": []}
+        format_started = time.perf_counter()
+        try:
+            format_response = generate_structured_report(
+                client=client,
+                model=llm_model(),
+                question=request.question,
+                evidence=evidence,
+                draft_text=final_text,
+            )
+            format_latency_ms = (time.perf_counter() - format_started) * 1000
+            llm_call_count += 1
+            llm_latency_ms_total += format_latency_ms
+            format_usage = getattr(format_response, "usage", None)
+            if format_usage is not None:
+                fp = int(getattr(format_usage, "prompt_tokens", 0) or 0)
+                fc = int(getattr(format_usage, "completion_tokens", 0) or 0)
+                ft = getattr(format_usage, "total_tokens", None)
+                prompt_tokens_sum += fp
+                completion_tokens_sum += fc
+                total_tokens_sum += int(ft) if ft is not None else fp + fc
+                token_usage_available = True
+            formatted_text = format_response.choices[0].message.content
+            if formatted_text and formatted_text.strip():
+                final_text = formatted_text
+        except Exception as exc:
+            logger.warning("agent_structured_report success=false error_type=%s", type(exc).__name__)
+
+    report = parse_final_report(final_text)
+    recommendations = report["recommendations"] or [
+        "请根据工具证据复核诊断结果；涉及生产变更时必须走授权和审批流程。"
+    ]
+    report["summary"] = enforce_read_only_summary(request.question, report["summary"])
+    metrics = AgentMetrics(
+        total_elapsed_ms=round((time.perf_counter() - run_started) * 1000, 2),
+        llm_call_count=llm_call_count,
+        llm_latency_ms_total=round(llm_latency_ms_total, 2),
+        llm_latency_ms_avg=round(llm_latency_ms_total / llm_call_count, 2) if llm_call_count else 0.0,
+        prompt_tokens=prompt_tokens_sum,
+        completion_tokens=completion_tokens_sum,
+        total_tokens=total_tokens_sum,
+        token_usage_available=token_usage_available,
+        tool_call_count=len(calls),
+        tool_latency_ms_total=round(sum(call.duration_ms for call in calls), 2),
+        tool_failure_count=sum(not call.success for call in calls),
+    )
+    response = DiagnosisResponse(
+        mode="llm",
+        question=request.question,
+        summary=report["summary"],
+        probable_causes=report["probable_causes"],
+        recommendations=recommendations,
+        evidence=evidence,
+        tool_calls=calls,
+        status=status,
+        metrics=metrics,
+    )
+    yield {"type": "final", "response": response.model_dump()}
+
+
 def run_agent(request: DiagnoseRequest) -> DiagnosisResponse:
     if request.mode == "demo":
         return run_demo_agent(request)

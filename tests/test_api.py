@@ -76,3 +76,59 @@ def test_llm_timeout_returns_502(monkeypatch):
 
     assert "诊断失败" in data["detail"]
     assert "APITimeoutError" in data["detail"]
+
+
+def test_home_renders_structured_ui_and_rag_section():
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "/diagnose/stream" in response.text
+    assert "RAG 运维手册命中切片" in response.text
+    assert "applyCase" in response.text
+    assert "evicted-ephemeral-storage-001" in response.text
+    assert "wrong-namespace-001" in response.text
+
+
+def test_cases_endpoint_lists_all_26_evaluation_cases():
+    response = client.get("/cases")
+    assert response.status_code == 200
+    cases = response.json()
+    assert len(cases) == 26
+    assert any(c["id"] == "wrong-namespace-001" and c["namespace"] == "staging" for c in cases)
+
+
+def test_diagnose_stream_emits_steps_rag_chunks_and_final():
+    import json
+
+    response = client.post("/diagnose/stream", json={
+        "question": "payment-api 为什么频繁重启？",
+        "cluster": "prod-cluster",
+        "namespace": "default",
+        "pod_name": "payment-api-7d9c7d",
+        "mode": "demo",
+    })
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    step_events = [e for e in events if e["type"] == "step"]
+    final_events = [e for e in events if e["type"] == "final"]
+    assert len(step_events) >= 4
+    assert any(e.get("rag_chunks") for e in step_events)
+    assert len(final_events) == 1
+    assert "CrashLoopBackOff" in final_events[0]["response"]["summary"]
+
+
+def test_compare_models_renders_markdown_table():
+    from pathlib import Path
+    import json
+    from scripts.compare_models import render_markdown_table, summarize_report
+
+    baseline = json.loads(Path("evaluation/baseline_results.json").read_text(encoding="utf-8"))
+    row = summarize_report("mimo-v2.6-flash", baseline)
+    table = render_markdown_table([row])
+    assert "mimo-v2.6-flash" in table
+    assert "26/26 (100.0%)" in table

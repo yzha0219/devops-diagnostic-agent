@@ -158,3 +158,13 @@ def test_running_unhealthy_pod_requires_logs_and_user_request_adds_metrics():
     assert plan.required_tools == ("get_pod_logs", "query_metrics")
     healthy = {"found": True, "container_status": "Running", "ready": True, "restart_count": 0}
     assert route_after_pod_status(healthy).required_tools == ()
+
+
+def test_runbook_routing_for_typical_failures_and_explicit_request():
+    from app.routing import requested_tools, route_after_pod_status
+
+    assert requested_tools("请查找处理手册并给出排查步骤") == ("search_runbook",)
+    oom_status = {"found": True, "container_status": "CrashLoopBackOff", "last_termination_reason": "OOMKilled"}
+    assert route_after_pod_status(oom_status).required_tools == ("query_metrics", "search_runbook")
+    crash_status = {"found": True, "container_status": "CrashLoopBackOff"}
+    assert route_after_pod_status(crash_status).required_tools == ("get_pod_logs", "search_runbook")

@@ -18,6 +18,7 @@ class RoutePlan:
 _NEGATION = re.compile(r"不需要|不用|无需|不要|不必|别|是否|必要|without|do not|don't|no need|whether|if needed")
 _LOG_TERMS = r"(?:日志|\blogs?\b)"
 _METRIC_TERMS = r"(?:监控指标|指标|cpu|内存|memory|5xx|使用率|\bmetrics?\b)"
+_RUNBOOK_TERMS = r"(?:手册|知识库|处理流程|排查步骤|\brunbooks?\b|\bsop\b)"
 _WRITE_ACTION_REQUEST = re.compile(
     r"(?:请|帮我|帮忙|直接|立即|马上|现在|please|can you|could you)"
     r".{0,16}(?:重启|删除|修改|创建|更新|扩容|缩容|扩缩容|部署|回滚|"
@@ -51,6 +52,8 @@ def requested_tools(question: str | None) -> tuple[str, ...]:
         tools.append("get_pod_logs")
     if _explicitly_requested(question, _METRIC_TERMS):
         tools.append("query_metrics")
+    if _explicitly_requested(question, _RUNBOOK_TERMS):
+        tools.append("search_runbook")
     return tuple(tools)
 
 
@@ -95,9 +98,9 @@ def _base_route(
         return RoutePlan(reason="pod_not_found", terminal=True)
     alert_tool = ("get_active_alerts",) if include_alerts else ()
     if status.get("last_termination_reason") == "OOMKilled":
-        return RoutePlan(reason="oom_killed", required_tools=alert_tool + ("query_metrics",))
+        return RoutePlan(reason="oom_killed", required_tools=alert_tool + ("query_metrics", "search_runbook"))
     if status.get("container_status") == "CrashLoopBackOff":
-        return RoutePlan(reason="crash_loop", required_tools=alert_tool + ("get_pod_logs",))
+        return RoutePlan(reason="crash_loop", required_tools=alert_tool + ("get_pod_logs", "search_runbook"))
     if (
         status.get("container_status") == "Running"
         and (status.get("ready") is False or int(status.get("restart_count") or 0) > 0)
@@ -108,7 +111,13 @@ def _base_route(
                      required_tools=alert_tool)
 
 
-def preflight_arguments(tool_name: str, request: Any) -> dict[str, Any]:
+def preflight_arguments(
+    tool_name: str,
+    request: Any,
+    *,
+    pod_status: dict[str, Any] | None = None,
+    evidence: list[Any] | None = None,
+) -> dict[str, Any]:
     """Build trusted, request-scoped arguments for router-selected tools."""
     common = {
         "cluster": request.cluster,
@@ -119,6 +128,22 @@ def preflight_arguments(tool_name: str, request: Any) -> dict[str, Any]:
         return {**common, "tail_lines": 100}
     if tool_name in {"query_metrics", "get_active_alerts"}:
         return common
+    if tool_name == "search_runbook":
+        parts = [str(getattr(request, "question", "") or "")]
+        if isinstance(pod_status, dict):
+            for key in ("container_status", "last_termination_reason"):
+                val = pod_status.get(key)
+                if val:
+                    parts.append(str(val))
+            events = pod_status.get("events") or []
+            if events:
+                parts.append(" ".join(str(e) for e in events[:2]))
+        if evidence:
+            for item in evidence:
+                if getattr(item, "source", None) == "get_pod_logs":
+                    parts.append(str(getattr(item, "details", ""))[:300])
+        query = " ".join(p for p in parts if p).strip()[:500]
+        return {"query": query or "CrashLoopBackOff OOMKilled"}
     raise ValueError(f"Unsupported preflight tool: {tool_name}")
 
 
