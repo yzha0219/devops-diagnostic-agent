@@ -704,3 +704,53 @@ def test_agent_preserves_conflicting_evidence(monkeypatch):
 
     # 13. 两次 LLM 请求：一次查询日志，一次生成最终报告
     assert len(completions.requests) == 2
+
+
+def test_execute_tools_enforces_request_scope(monkeypatch):
+    """模型尝试跨集群/跨命名空间查询时，服务端应强制锁定到请求作用域。"""
+    injected_call = {
+        "cluster": "other-cluster",
+        "namespace": "kube-system",
+        "pod_name": "etcd-0",
+    }
+    prepare_test(
+        monkeypatch,
+        [
+            make_response(tool_calls=[FakeToolCall("query_metrics", injected_call)]),
+            make_response(content=final_report()),
+            make_response(content=final_report()),
+        ],
+    )
+
+    result = agent_module.run_llm_agent(make_request())
+    metric_calls = [call for call in result.tool_calls if call.tool == "query_metrics"]
+    assert len(metric_calls) == 1
+    assert metric_calls[0].arguments["cluster"] == "prod-cluster"
+    assert metric_calls[0].arguments["namespace"] == "default"
+    assert metric_calls[0].arguments["pod_name"] == "payment-api-7d9c7d"
+
+
+def test_call_model_deduplicates_and_caps_parallel_tool_burst(monkeypatch):
+    """单轮返回大量重复并行 tool_calls 时，应同轮去重并限制上限，不刷爆记录和上下文。"""
+    burst = [
+        FakeToolCall("query_metrics", {"cluster": "prod-cluster", "namespace": "default", "pod_name": "payment-api-7d9c7d"}, call_id=f"c_m_{i}")
+        for i in range(6)
+    ] + [
+        FakeToolCall("search_runbook", {"query": f"CrashLoopBackOff {i}"}, call_id=f"c_r_{i}")
+        for i in range(6)
+    ]
+    prepare_test(
+        monkeypatch,
+        [
+            make_response(tool_calls=burst),
+            make_response(content=final_report()),
+            make_response(content=final_report()),
+        ],
+    )
+
+    result = agent_module.run_llm_agent(make_request())
+    metric_calls = [call for call in result.tool_calls if call.tool == "query_metrics"]
+    runbook_calls = [call for call in result.tool_calls if call.tool == "search_runbook"]
+    assert len(metric_calls) == 1
+    assert len(runbook_calls) == 1
+    assert result.metrics.tool_failure_count == 0

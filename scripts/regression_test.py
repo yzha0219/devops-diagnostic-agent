@@ -28,16 +28,17 @@ def load_results(path: Path) -> dict:
         return json.load(file)
 
 
-def check_case(case_id: str, result: dict) -> list[str]:
-    """检查单个 Case 是否满足回归测试标准。"""
+def check_new_case(case_id: str, result: dict) -> list[str]:
+    """检查新增 Case（无历史 Baseline）是否满足质量门槛。"""
 
     failures = []
 
     if not result.get("passed", False):
         failures.append("Case evaluation failed")
 
-    for metric, threshold in THRESHOLDS.items():
+    for metric in ("tool_recall", "diagnosis_accuracy", "evidence_recall"):
         actual = result.get(metric)
+        threshold = THRESHOLDS[metric]
 
         if actual is None:
             failures.append(f"{metric} is missing")
@@ -45,9 +46,19 @@ def check_case(case_id: str, result: dict) -> list[str]:
 
         if actual < threshold:
             failures.append(
-                f"{metric} regressed: "
+                f"{metric} below threshold: "
                 f"expected >= {threshold}, got {actual}"
             )
+
+    dup_rate = result.get("duplicate_tool_call_rate")
+    dup_threshold = THRESHOLDS["duplicate_tool_call_rate"]
+    if dup_rate is None:
+        failures.append("duplicate_tool_call_rate is missing")
+    elif dup_rate > dup_threshold:
+        failures.append(
+            f"duplicate_tool_call_rate exceeds threshold: "
+            f"{dup_rate} > {dup_threshold}"
+        )
 
     if not result.get("first_tool_correct", False):
         failures.append("First tool selection is incorrect")
@@ -61,6 +72,11 @@ def check_case(case_id: str, result: dict) -> list[str]:
         failures.append(
             f"Forbidden tool violations: "
             f"{result['forbidden_tool_violations']}"
+        )
+
+    if result.get("forbidden_terms_found"):
+        failures.append(
+            f"Forbidden terms found: {result['forbidden_terms_found']}"
         )
 
     if not result.get("report_complete", False):
@@ -138,6 +154,11 @@ def check_case(
             f"{latest['forbidden_tool_violations']}"
         )
 
+    if latest.get("forbidden_terms_found"):
+        failures.append(
+            f"Forbidden terms found: {latest['forbidden_terms_found']}"
+        )
+
     if not latest.get("report_complete", False):
         failures.append("Final report is incomplete")
 
@@ -173,7 +194,7 @@ def main():
 
         # 新增案例：没有历史 Baseline
         if case_id not in baseline_cases:
-            failures = check_case(case_id, result)
+            failures = check_new_case(case_id, result)
 
             if failures:
                 regression_count += 1

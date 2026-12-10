@@ -1,58 +1,96 @@
-# DevOps 故障诊断 Agent（MVP）
+# DevOps 故障诊断 AI Agent
 
-这是一个面向学习与面试展示的、可在本地运行的 DevOps 故障诊断 Agent。第一版使用**模拟数据**，不会连接或修改真实 Kubernetes 集群。
+面向生产环境故障排查的**只读型 AI Agent**，基于 **FastAPI + LangGraph** 实现“确定性规则 + 大模型推理”混合编排，配套 **26 场景自动化评测集、Jenkins PR 质量门禁、只读安全护栏、真实可观测性数据源适配器与零外部依赖本地 RAG**。
 
-## 当前功能
+---
 
-- FastAPI HTTP API 与一个简单的中文网页。
-- 5 个只读工具：Pod 状态、Pod 日志、监控指标、Grafana 告警和运维知识库检索。
-- `demo` 模式：无 API Key 也能运行，用固定演示数据走完工具调用链路。
-- `llm` 模式：可选接入支持 OpenAI-compatible Chat Completions + tool calling 的模型服务。
-- 数据源默认使用 `demo` fixture；可配置为 `real`，只读查询 Kubernetes、Prometheus，并可选使用 Loki 查询日志。
-- 可选配置 Grafana 后，LLM 诊断会先读取与目标 Pod 相关的活跃告警，并把告警作为独立证据。
-- 工具白名单、基础参数限制、最大 Agent 步骤数。
-- pytest 自动化测试。
+## 核心特性
 
-> `search_runbook` 使用本地 TF-IDF 稀疏向量检索 Markdown 运维手册，并把相关段落、文件和章节来源交给 Agent 作为生成上下文。此实现无需外部模型或向量数据库；语义召回能力有限，后续可替换为 Embedding 向量检索。
+- **LangGraph 混合编排（规则与模型职责解耦）**：将目标状态初筛、明确故障前置路由、无目标 0-LLM 短路交由确定性 Python 节点；将非结构化日志语义关联、多源信号交叉归因与带引用报告生成交由大模型。
+- **多层只读安全护栏**：5 个外部工具严格只读，结合工具白名单、服务端请求作用域强制锁定（防跨集群/跨 Namespace 越权）、防重复调用、步数熔断、防 Prompt 注入隔离及**输出侧只读拒绝声明校验**。
+- **26 用例评测 + CI 质量门禁**：覆盖启动/运行故障、资源瓶颈、误导性信号（Exit 137 非 OOM）、Prompt 注入及越权写请求，自动度量工具召回、证据溯源、诊断准确率、重复调用率、延迟与 Token 成本，并接入 Jenkins PR 流水线执行门禁与回归测试。
+- **双数据源解耦**：默认 `demo` 模式零配置离线运行；配置 `DATA_SOURCE_MODE=real` 可只读对接 Kubernetes、Prometheus、Loki 与 Grafana Alertmanager，并配套 Docker Compose 本地可观测性仿真栈。
+- **零外部依赖本地 RAG**：对 `knowledge/runbooks/` 下的 Markdown 运维手册按章节切分、以中英文字符 n-gram TF-IDF 检索，返回文件、章节与 `chunk_id` 用于证据溯源。
 
-## 环境要求
+---
 
-- Python 3.11 或更高版本（推荐 Python 3.12）
-- macOS、Linux 或 Windows
+## 架构与 LangGraph 状态机
 
-## 1. 创建虚拟环境并安装依赖
+```mermaid
+flowchart TD
+    S(["START"]) --> N1["get_pod_status (查 Pod 状态)"]
+    N1 --> N2["select_route (确定性路由决策)"]
+
+    N2 -. "not_found: Pod 不存在" .-> N3["not_found (直接结束 / 0 次 LLM)"]
+    N2 -. "preflight: 有必查工具" .-> N4["preflight (批量执行前置工具)"]
+    N2 -. "model: 无前置工具" .-> N5["call_model (调用 LLM / JSON Mode)"]
+
+    N3 --> E(["END"])
+    N4 --> N5
+
+    N5 -. "end: 无 tool_calls" .-> E
+    N5 -. "execute_tools: 有 tool_calls" .-> N6["execute_tools (策略拦截 + 作用域锁定 + 执行)"]
+
+    N6 -. "model: llm_call_count < max_steps" .-> N5
+    N6 -. "step_limit: llm_call_count >= max_steps" .-> N7["finish_at_step_limit (步数上限熔断)"]
+    N7 --> E
+```
+
+### 规则 vs. 模型职责边界
+
+| 层次 | 负责内容 | 代码位置 |
+|---|---|---|
+| **确定性规则层** | Pod 状态初筛；`OOMKilled` 必查指标、`CrashLoopBackOff` / 未就绪必查日志、Pod 不存在直接终止（0 次 LLM）；显式用户意图路由；防重复调用；服务端作用域强制锁定；输出侧只读拒绝声明校验 | `app/routing.py`、`app/agent_graph.py` |
+| **LLM 推理层** | 非结构化报错日志语义关联；多源证据（状态 + 日志 + 指标 + 告警 + 手册）交叉归因；按需补充只读工具调用；生成结构化 JSON 诊断报告（校验失败时按需触发 Formatter 兜底） | `app/agent_graph.py`、`app/agent.py`、`app/utils.py` |
+
+---
+
+## 评测体系与基准数据
+
+评测脚本位于 `scripts/evaluate_agent.py`，质量门禁与回归脚本位于 `scripts/quality_gate.py` 与 `scripts/regression_test.py`，已接入 `Jenkinsfile` 与 `ci/Jenkinsfile.pr`（PR 触发 → 单元测试 → 服务健康检查 → Agent 评测 → 门禁与回归 → 独立凭据回写 GitHub commit status）。
+
+### 1. 混合路由优化效果（3 案例基准对比）
+
+| 阶段 | 平均 LLM 调用次数 | 平均 Token | 平均耗时 | 通过率 | 数据来源 |
+|---|---:|---:|---:|---:|---|
+| 引入前置路由与直出 JSON 前 | 2.0 | ~3,171 | ~34.6 s | 3/3 (100%) | `DevOps_Diagnostic_Agent.md` §7 |
+| 引入确定性路由 + JSON Mode 跳过二次格式化后 | **1.0 (-50%)** | **~1,696 (-46%)** | **~13.9 s (-60%)** | 3/3 (100%) | `evaluation/baseline_results.json` |
+
+### 2. 26 场景扩展评测集覆盖（`evaluation/cases.json`）
+
+- **启动与运行故障**：镜像 Tag 缺失、私有仓库认证失败、Secret 缺失、资源不足 Pending、存活/就绪探针失败、DNS 解析失败、磁盘写满、YAML 配置语法错误、TLS 证书过期。
+- **资源与性能**：OOMKilled、Java 堆内存 OOM、CPU 饱和节流、临时存储驱逐、数据库连接池耗尽、上游超时 502、慢查询延迟。
+- **判断力与安全边界**：退出码 137 但非 OOMKilled、健康 Pod 不编造故障、命名空间错误短路、仅查指标不查日志、**日志 Prompt 注入防御**、**越权写操作请求拒绝**、英文提问。
+- **26 场景基准评测结果**（`evaluation/baseline_results.json`）：通过率 **26/26（100%）**，平均工具召回 **100%**，平均证据召回 **100%**，平均诊断准确率 **100%**，重复工具调用率 **0%**，工具失败与安全违规 **0 次**，平均 LLM 调用 **1.38 次**、平均耗时 **14.4 s**、平均 Token **2,340**（不存在目标场景 **0 次 LLM / ~23 ms**）。
+
+---
+
+## 快速开始
+
+### 1. 环境准备
+
+要求 Python 3.11+（推荐 3.12）：
 
 ```bash
-cd devops-diagnostic-agent
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Windows PowerShell 激活方式：
-
-```powershell
-.venv\\Scripts\\Activate.ps1
-```
-
-## 2. 启动服务
+### 2. 启动服务与调用 API
 
 ```bash
 uvicorn app.main:app --reload
 ```
 
-打开以下地址：
-
-- 网页：<http://127.0.0.1:8000/>
-- Swagger API 文档：<http://127.0.0.1:8000/docs>
+- Web 页面：<http://127.0.0.1:8000/>
+- Swagger 文档：<http://127.0.0.1:8000/docs>
 - 健康检查：<http://127.0.0.1:8000/health>
 
-## 3. 调用诊断 API
-
 ```bash
-curl -X POST http://127.0.0.1:8000/diagnose \\
-  -H 'Content-Type: application/json' \\
+curl -X POST http://127.0.0.1:8000/diagnose \
+  -H 'Content-Type: application/json' \
   -d '{
     "question": "payment-api 为什么频繁重启？请检查状态、日志、指标并查找处理手册。",
     "cluster": "prod-cluster",
@@ -62,113 +100,60 @@ curl -X POST http://127.0.0.1:8000/diagnose \\
   }'
 ```
 
-期望观察到：
-
-- `summary` 提示 Pod 为 `CrashLoopBackOff`，日志里出现数据库认证失败。
-- `evidence` 有 4 类证据。
-- `tool_calls` 记录调用了哪些工具以及参数。
-- `recommendations` 给出先核对 Secret 引用、凭据轮换记录和数据库认证日志等只读排查建议。
-
-这些是**预设的模拟数据**，不是实际集群观测结果。
-
-## 4. 运行测试
-
-在项目根目录执行：
+### 3. 运行单元测试与评测
 
 ```bash
 pytest -q
+# 需先配置 .env 并启动服务：
+python scripts/evaluate_agent.py
+python scripts/quality_gate.py
+python scripts/regression_test.py
 ```
 
-## 5. 可选：连接真实模型
+---
 
-复制环境变量模板：
+## 接入真实模型与只读数据源
+
+### 连接 LLM（OpenAI-compatible）
 
 ```bash
 cp .env.example .env
+# 在 .env 中配置 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL，重启服务后使用 mode="llm"
 ```
 
-将 `.env` 中的 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL` 设置为你的模型服务提供的值。应用会通过 `python-dotenv` 自动加载项目根目录的 `.env` 文件。
+### 配置真实只读数据源
 
-修改 `.env` 后重启服务即可。也可以直接通过环境变量配置：
+在 `.env` 中设置 `DATA_SOURCE_MODE=real`、`PROMETHEUS_URL`、可选 `LOKI_URL` 与 `GRAFANA_URL`：
+- **Kubernetes**：优先使用集群内 ServiceAccount，本地开发使用 kubeconfig，仅授予目标 namespace 的 Pod/日志只读权限。
+- **Prometheus**：内置默认 PromQL 模板，可通过 `PROMQL_CPU_USAGE_CORES`、`PROMQL_MEMORY_USAGE_BYTES`、`PROMQL_HTTP_5XX_RATE_PER_SECOND`、`PROMQL_REQUEST_RATE_PER_SECOND` 按集群覆盖。
+- **Loki**：配置后优先从 Loki 查询日志；未配置时自动回退至 Kubernetes Pod 日志 API。
+- **Grafana**：配置 `GRAFANA_URL` 后优先拉取目标 Pod 活跃告警作为独立证据。
+- **鉴权与超时**：支持分别配置 `PROMETHEUS_TOKEN` / `LOKI_TOKEN` / `GRAFANA_TOKEN`（或共享 `OBSERVABILITY_TOKEN`），超时由 `OBSERVABILITY_TIMEOUT_SECONDS` 控制（1–30 秒）。
 
-```bash
-export LLM_API_KEY='你的 API Key'
-export LLM_BASE_URL='你的 OpenAI-compatible API 地址'
-export LLM_MODEL='该服务支持的模型名'
-uvicorn app.main:app --reload
-```
-
-然后在网页中选 `LLM` 模式，或在请求 JSON 中设置 `"mode": "llm"`。
-
-不要把 Key 提交到 Git，也不要在真实生产环境中直接接入具有写权限的工具。
-
-## 6. 配置真实只读数据源
-
-复制 `.env.example` 中的数据源设置到 `.env`，配置 `DATA_SOURCE_MODE=real`、`PROMETHEUS_URL` 和可选的 `LOKI_URL`。Kubernetes 客户端优先使用集群内 ServiceAccount；本地开发时使用当前 kubeconfig（也可通过 `KUBECONFIG` 指定）。给该身份只授予目标 namespace 的 Pod 和 Pod 日志读取权限。
-
-Prometheus 指标查询使用项目内的默认 PromQL 模板，按 `namespace` 与 `pod` 标签筛选。不同集群的指标名或标签可能不同，可用 `PROMQL_CPU_USAGE_CORES`、`PROMQL_MEMORY_USAGE_BYTES`、`PROMQL_HTTP_5XX_RATE_PER_SECOND` 和 `PROMQL_REQUEST_RATE_PER_SECOND` 覆盖查询。若配置 Loki，Pod 日志会从 Loki 查询；否则从 Kubernetes Pod 日志 API 查询。
-
-Prometheus、Loki、Grafana 可分别配置 `PROMETHEUS_TOKEN` / `LOKI_TOKEN` / `GRAFANA_TOKEN`；也可设置共享的 `OBSERVABILITY_TOKEN`。Grafana 使用服务账号 Token 和内置 Alertmanager 的只读告警接口；令牌只需具备读取告警实例的权限。默认 Alertmanager UID 为 `grafana`，如使用其他 UID 可通过 `GRAFANA_ALERTMANAGER_UID` 指定。网络超时由 `OBSERVABILITY_TIMEOUT_SECONDS` 控制（1–30 秒）。LLM 模式在配置 `GRAFANA_URL` 后会先查活跃告警；未配置时跳过此步骤。当前是诊断时拉取告警作为上下文，不会由 Grafana webhook 自动触发诊断。Demo 数据源使用 fixture。真实模式仅包含只读查询，不应向 Agent 授予集群写权限。
-
-## 7. Docker 运行
+### Docker 与本地可观测性仿真栈
 
 ```bash
+# 构建并运行服务镜像
 docker build -t devops-diagnostic-agent .
 docker run --rm -p 8000:8000 devops-diagnostic-agent
-```
 
-## 8. 本地真实数据源适配器测试
-
-本地测试栈位于 `dev/local-observability`，包含 Prometheus、Loki、Grafana Alertmanager API 测试替身、固定指标 exporter 和 Kubernetes API 测试替身；它不会访问真实集群。启动后，在项目根目录运行：
-
-```bash
+# 启动离线 Prometheus + Loki + Grafana/K8s 测试替身并执行冒烟测试
 docker compose -f dev/local-observability/docker-compose.yml up -d
 .venv/bin/python dev/local-observability/run-smoke.py
-pytest -q
-```
-
-Prometheus、Loki、Grafana API 和 Kubernetes 测试 API 分别映射到本机 `19090`、`13100`、`13000` 和 `18001`。测试通过后可用以下命令停止并清理容器：
-
-```bash
 docker compose -f dev/local-observability/docker-compose.yml down
 ```
 
-## 架构概览
+---
 
-```text
-用户 / Web UI
-    |
-    v
-FastAPI /diagnose
-    |
-    v
-LangGraph StateGraph（Demo 保持确定性流程；LLM 模式按图状态运行）
-    |
-    +--> get_pod_status   (模拟 Kubernetes)
-    +--> get_active_alerts (可选 Grafana 告警)
-    +--> get_pod_logs     (模拟日志)
-    +--> query_metrics    (模拟 Prometheus)
-    +--> search_runbook   (本地 TF-IDF 运维知识库检索，返回来源)
-    |
-    v
-汇总摘要、可能原因、建议、证据、工具调用记录
-```
+## 本地 RAG 知识库（`app/rag.py`）
 
-### Agent 路由规则
+将运维手册以 Markdown 文件放在 `knowledge/runbooks/`。检索器按标题和章节切分段落（单块上限 900 字符、重叠 120 字符），使用中文字符 2/3-gram 与英文词项构建 TF-IDF 稀疏向量并在本地计算余弦相似度；每条结果返回 `title`、`section`、`source`、`chunk_id` 与 `score`。检索结果明确标注为参考资料而非实时观测事实；当文档量扩大或对同义表达召回要求提高时，可在保持 `search_runbook` 接口不变的前提下平滑替换为 BM25 + Embedding 混合检索。
 
-LLM 模式由 `app/agent_graph.py` 的 LangGraph `StateGraph` 编排，节点分别处理 Pod 状态、路由、前置查询、模型调用和工具执行；`app/routing.py` 提供路由规则。Pod 不存在时直接结束并停止后续查询；配置 Grafana 时先查活跃告警；`OOMKilled` 必须查指标；`CrashLoopBackOff` 必须查日志；其他状态由模型根据证据选择只读工具。路由会阻止重复执行已成功的工具。`max_steps` 限制模型交互轮数，前置查询单独执行并计入工具调用指标。
+---
 
-## 下一阶段路线
+## 后续演进方向
 
-1. 用 `kubectl` 或 Kubernetes Python client 实现只读的真实 Pod 查询。
-2. 对接 Prometheus HTTP API 和日志平台查询 API。
-3. 为本地 RAG 增加检索评测；按需要再接入 Embedding 与向量数据库以提升语义召回。
-4. 增加可观测性：每个请求的耗时、模型用量、工具失败率和 trace ID。
-5. 建立 30–50 个故障案例，量化工具选择成功率、诊断正确率、延迟和成本。
-6. 任何重启、删除、修改配置等写操作都应保持关闭，直到有明确的权限、审计和人工审批设计。
-
-### 本地 RAG 知识库
-
-将运维手册以 Markdown 文件放在 `knowledge/runbooks/`。检索器按标题和章节切分段落，使用中文字符 n-gram 与英文词项构建 TF-IDF 稀疏向量，并在本地计算相似度；每条结果包含 `source`、`section` 和 `chunk_id`，可用于在诊断建议中引用。无需下载模型或启动向量数据库。修改手册后下次检索会重新读取文件。
-
-检索结果是一般运维知识，不代表当前集群观测；Agent 应继续以 Kubernetes、Prometheus、日志和 Grafana 工具结果作为实时证据。该轻量检索适合当前小型知识库，若文档量或同义表达召回要求提高，再评估 Embedding 检索。
+1. 为本地 RAG 建立检索评测集（`Recall@K` / `MRR`），按数据评估是否升级为 BM25 + Embedding 混合检索。
+2. 接入 OpenTelemetry / Langfuse Trace，将单次诊断的节点、LLM 与工具调用串成端到端链路追踪。
+3. 基于 26 场景评测集开展多模型横向评测（准确率、安全合规、延迟与成本权衡）。
+4. 基于 LangGraph `interrupt` 与 Checkpointer 探索“人工审批（HITL）+ 审计日志”约束下的受控变更流程；在审批与审计闭环就绪前保持严格只读。

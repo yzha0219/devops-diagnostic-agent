@@ -12,6 +12,23 @@ from app.routing import RoutePlan
 from app.schemas import DiagnoseRequest, EvidenceItem, ToolCallRecord
 
 logger = logging.getLogger(__name__)
+MAX_TOOL_CALLS_PER_TURN = 4
+
+
+def _limit_turn_tool_calls(tool_calls: list[Any], max_calls: int = MAX_TOOL_CALLS_PER_TURN) -> list[Any]:
+    """Deduplicate repeated tool names within one model turn and cap total calls."""
+    selected: list[Any] = []
+    seen_names: set[str] = set()
+    for call in tool_calls:
+        name = getattr(getattr(call, "function", None), "name", None)
+        if name and name in seen_names:
+            continue
+        if name:
+            seen_names.add(name)
+        selected.append(call)
+        if len(selected) >= max_calls:
+            break
+    return selected
 
 
 class DiagnosticState(TypedDict, total=False):
@@ -149,7 +166,15 @@ def build_diagnostic_graph(
             completion_tokens += completion_count
             total_tokens += total_count
 
-        tool_calls = message.tool_calls or []
+        raw_tool_calls = list(message.tool_calls or [])
+        tool_calls = _limit_turn_tool_calls(raw_tool_calls)
+        if len(tool_calls) < len(raw_tool_calls):
+            logger.warning(
+                "agent_llm_tool_calls_trimmed step=%d raw=%d kept=%d",
+                step_index + 1,
+                len(raw_tool_calls),
+                len(tool_calls),
+            )
         logger.info(
             "agent_llm_call step=%d latency_ms=%.2f finish_reason=%s tool_calls=%d "
             "usage_reported=%s prompt_tokens=%d completion_tokens=%d total_tokens=%d",
@@ -212,18 +237,12 @@ def build_diagnostic_graph(
                     success = False
                     error_type = "RoutingPolicyError"
                 else:
-                    if name == "get_active_alerts":
-                        # Alert lookups always stay within the trusted request scope.
-                        arguments.update({
-                            "cluster": request.cluster,
-                            "namespace": request.namespace,
-                            "pod_name": request.pod_name,
-                        })
                     if name in {"get_pod_status", "get_pod_logs", "query_metrics", "get_active_alerts"}:
-                        arguments.setdefault("cluster", request.cluster)
-                        arguments.setdefault("namespace", request.namespace)
-                    if name in {"get_pod_logs", "query_metrics", "get_active_alerts"}:
-                        arguments.setdefault("pod_name", request.pod_name)
+                        # Enforce trusted request scope to prevent cross-cluster or cross-namespace access.
+                        arguments["cluster"] = request.cluster
+                        arguments["namespace"] = request.namespace
+                        if request.pod_name:
+                            arguments["pod_name"] = request.pod_name
                     result, duration_ms, error = execute_timed(name, arguments)
                     if error:
                         result = {"error": str(error), "tool": name}

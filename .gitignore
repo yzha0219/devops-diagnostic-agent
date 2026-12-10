@@ -5,6 +5,7 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .vscode/
+docs/resume_and_interview_guide.md
 
 .coverage
 htmlcov/
