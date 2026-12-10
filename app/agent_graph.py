@@ -111,10 +111,15 @@ def build_diagnostic_graph(
         messages = list(state["messages"])
         calls = list(state["calls"])
         evidence = list(state["evidence"])
+        pod_status = state.get("pod_status")
         for name in state["route"].required_tools:
+            if name == "search_runbook":
+                args = make_preflight_arguments(name, request, pod_status=pod_status, evidence=evidence)
+            else:
+                args = make_preflight_arguments(name, request)
             execute_preflight(
                 name,
-                make_preflight_arguments(name, request),
+                args,
                 messages,
                 calls,
                 evidence,

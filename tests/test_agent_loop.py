@@ -146,8 +146,8 @@ def test_agent_executes_tool_and_returns_report(monkeypatch):
 
     result = agent_module.run_llm_agent(make_request())
 
-    # 两次前置工具 + 一次 LLM 工具调用
-    assert len(result.tool_calls) == 3
+    # 三次前置工具（状态 + 日志 + 手册检索） + 一次 LLM 工具调用
+    assert len(result.tool_calls) == 4
 
     # 两次 Agent 模型请求 + 一次 JSON Formatter 请求
     assert len(completions.requests) == 3
@@ -166,6 +166,7 @@ def test_agent_executes_tool_and_returns_report(monkeypatch):
     ] == [
         "get_pod_status",
         "get_pod_logs",
+        "search_runbook",
         "query_metrics",
     ]
 
@@ -173,7 +174,7 @@ def test_agent_executes_tool_and_returns_report(monkeypatch):
         item.success for item in result.tool_calls
     )
 
-    assert len(result.evidence) == 3
+    assert len(result.evidence) == 4
 
 
 def test_agent_can_retry_after_tool_error(monkeypatch):
@@ -243,14 +244,15 @@ def test_agent_can_retry_after_tool_error(monkeypatch):
     # 2 次工具调用 + 1 次初步诊断 + 1 次 JSON Formatter
     assert len(completions.requests) == 4
 
-    # 2 次前置工具 + 2 次指标工具调用
-    assert len(result.tool_calls) == 4
+    # 3 次前置工具 + 2 次指标工具调用
+    assert len(result.tool_calls) == 5
 
     assert [
         item.tool for item in result.tool_calls
     ] == [
         "get_pod_status",
         "get_pod_logs",
+        "search_runbook",
         "query_metrics",
         "query_metrics",
     ]
@@ -258,13 +260,14 @@ def test_agent_can_retry_after_tool_error(monkeypatch):
     # 前置检查成功
     assert result.tool_calls[0].success is True
     assert result.tool_calls[1].success is True
+    assert result.tool_calls[2].success is True
 
     # 第一次指标查询失败，第二次成功
-    assert result.tool_calls[2].success is False
-    assert result.tool_calls[3].success is True
+    assert result.tool_calls[3].success is False
+    assert result.tool_calls[4].success is True
 
     assert "simulated temporary timeout" in (
-        result.tool_calls[2].result_preview
+        result.tool_calls[3].result_preview
     )
 
     # 检查错误是否被反馈给模型
@@ -279,8 +282,8 @@ def test_agent_can_retry_after_tool_error(monkeypatch):
 
     assert result.status == "completed"
 
-    # 前置状态、前置日志、最终成功的指标查询
-    assert len(result.evidence) == 3
+    # 前置状态、前置日志、前置手册检索、最终成功的指标查询
+    assert len(result.evidence) == 4
 
     assert result.evidence[-1].source == "query_metrics"
 
@@ -324,14 +327,15 @@ def test_agent_stops_when_max_steps_reached(monkeypatch):
 
     assert "最大步骤数" in result.summary
 
-    # 两次 Python 前置工具 + 一次 LLM 工具调用
-    assert len(result.tool_calls) == 3
+    # 三次 Python 前置工具 + 一次 LLM 工具调用
+    assert len(result.tool_calls) == 4
 
     assert [
         item.tool for item in result.tool_calls
     ] == [
         "get_pod_status",
         "get_pod_logs",
+        "search_runbook",
         "query_metrics",
     ]
 
@@ -343,13 +347,13 @@ def test_agent_stops_when_max_steps_reached(monkeypatch):
     assert result.metrics.llm_call_count == 1
 
     # 5. 工具调用数量应该与实际记录一致
-    assert result.metrics.tool_call_count == 3
+    assert result.metrics.tool_call_count == 4
 
-    # 6. 三次工具调用均成功，不应产生失败计数
+    # 6. 四次工具调用均成功，不应产生失败计数
     assert result.metrics.tool_failure_count == 0
 
-    # 7. Pod 状态、日志、监控指标证据都应该保留
-    assert len(result.evidence) == 3
+    # 7. Pod 状态、日志、手册检索、监控指标证据都应该保留
+    assert len(result.evidence) == 4
 
     # 8. 已经执行过的工具调用应该有耗时记录
     assert result.metrics.tool_latency_ms_total >= 0
@@ -699,8 +703,8 @@ def test_agent_preserves_conflicting_evidence(monkeypatch):
     assert len(result.probable_causes) >= 2
     assert len(result.recommendations) >= 2
 
-    # 12. Preflight 两次工具 + LLM 一次工具
-    assert len(result.tool_calls) == 3
+    # 12. Preflight 三次工具（状态 + 指标 + 手册） + LLM 一次工具
+    assert len(result.tool_calls) == 4
 
     # 13. 两次 LLM 请求：一次查询日志，一次生成最终报告
     assert len(completions.requests) == 2
@@ -751,6 +755,9 @@ def test_call_model_deduplicates_and_caps_parallel_tool_burst(monkeypatch):
     result = agent_module.run_llm_agent(make_request())
     metric_calls = [call for call in result.tool_calls if call.tool == "query_metrics"]
     runbook_calls = [call for call in result.tool_calls if call.tool == "search_runbook"]
+    # query_metrics 同轮 6 次被去重为 1 次成功；search_runbook 前置已成功 1 次，同轮 6 次去重为 1 次并被策略拦截
     assert len(metric_calls) == 1
-    assert len(runbook_calls) == 1
-    assert result.metrics.tool_failure_count == 0
+    assert metric_calls[0].success is True
+    assert len(runbook_calls) == 2
+    assert runbook_calls[0].success is True
+    assert runbook_calls[1].success is False
