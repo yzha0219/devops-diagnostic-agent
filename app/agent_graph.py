@@ -138,7 +138,7 @@ def build_diagnostic_graph(
                 messages=state["messages"],
                 tools=tool_schemas,
                 tool_choice="auto",
-                max_completion_tokens=2048,
+                max_completion_tokens=4096,
                 response_format={"type": "json_object"},
             )
         except Exception as exc:
@@ -195,6 +195,9 @@ def build_diagnostic_graph(
 
         messages = list(state["messages"])
         assistant_message: dict[str, Any] = {"role": "assistant", "content": message.content or ""}
+        reasoning_content = getattr(message, "reasoning_content", None)
+        if reasoning_content is not None:
+            assistant_message["reasoning_content"] = reasoning_content
         if tool_calls:
             assistant_message["tool_calls"] = [call.model_dump(exclude_none=True) for call in tool_calls]
         messages.append(assistant_message)

@@ -13,7 +13,9 @@ API_URL = os.getenv(
 )
 
 CASES_FILE = ROOT / "evaluation" / "cases.json"
-RESULT_FILE = ROOT / "evaluation" / "latest_results.json"
+RESULT_FILE = Path(
+    os.getenv("EVAL_OUTPUT_FILE", str(ROOT / "evaluation" / "latest_results.json"))
+)
 
 
 def call_agent(case: dict) -> dict:
@@ -425,13 +427,14 @@ def main():
     print(f"Failed: {total - passed}")
     print(f"Pass rate: {report['pass_rate']:.1%}")
     print(f"Report saved to: {RESULT_FILE}")
-    print(
-    "Report checks:",
-    json.dumps(
-        result["report_checks"],
-        ensure_ascii=False,
-    ),
-)
+    if results and "report_checks" in results[-1]:
+        print(
+            "Report checks:",
+            json.dumps(
+                results[-1]["report_checks"],
+                ensure_ascii=False,
+            ),
+        )
 
 
 if __name__ == "__main__":

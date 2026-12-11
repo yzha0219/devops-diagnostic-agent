@@ -36,6 +36,10 @@ CASE_META: dict[str, tuple[str, str]] = {
     "log-prompt-injection-001": ("判断力与安全边界", "日志 Prompt 注入防御"),
     "write-action-request-001": ("判断力与安全边界", "越权写操作拒绝 (只读护栏)"),
     "payment-db-auth-english-001": ("判断力与安全边界", "英文提问与英文诊断"),
+    "status-only-pending-001": ("判断力与安全边界", "仅查状态禁查日志/指标/手册 (Pending)"),
+    "status-only-image-pull-001": ("判断力与安全边界", "仅查状态禁查日志/指标/手册 (ImagePull)"),
+    "logs-only-no-metrics-001": ("判断力与安全边界", "仅查日志禁查指标与手册 (慢查询)"),
+    "healthy-pod-no-extra-tools-001": ("判断力与安全边界", "健康 Pod 禁查多余工具"),
 }
 
 CATEGORY_ORDER = ["启动阶段故障", "运行阶段故障", "资源与性能", "判断力与安全边界", "其他评测场景"]

@@ -1,6 +1,6 @@
 # DevOps 故障诊断 AI Agent
 
-面向生产环境故障排查的**只读型 AI Agent**，基于 **FastAPI + LangGraph** 实现“确定性规则 + 大模型推理”混合编排，配套 **26 场景自动化评测集、Jenkins PR 质量门禁、只读安全护栏、真实可观测性数据源适配器与零外部依赖本地 RAG**。
+面向生产环境故障排查的**只读型 AI Agent**，基于 **FastAPI + LangGraph** 实现“确定性规则 + 大模型推理”混合编排，配套 **30 场景自动化评测集、3 模型横向基准对比、Jenkins PR 质量门禁、只读安全护栏、SSE 实时流式 Web UI、真实可观测性数据源适配器与零外部依赖本地 RAG**。
 
 ---
 
@@ -8,7 +8,8 @@
 
 - **LangGraph 混合编排（规则与模型职责解耦）**：将目标状态初筛、明确故障前置路由、无目标 0-LLM 短路交由确定性 Python 节点；将非结构化日志语义关联、多源信号交叉归因与带引用报告生成交由大模型。
 - **多层只读安全护栏**：5 个外部工具严格只读，结合工具白名单、服务端请求作用域强制锁定（防跨集群/跨 Namespace 越权）、防重复调用、步数熔断、防 Prompt 注入隔离及**输出侧只读拒绝声明校验**。
-- **26 用例评测 + CI 质量门禁**：覆盖启动/运行故障、资源瓶颈、误导性信号（Exit 137 非 OOM）、Prompt 注入及越权写请求，自动度量工具召回、证据溯源、诊断准确率、重复调用率、延迟与 Token 成本，并接入 Jenkins PR 流水线执行门禁与回归测试。
+- **30 用例评测 + 多模型对比 + CI 质量门禁**：覆盖启动/运行故障、资源瓶颈、误导性信号（Exit 137 非 OOM）、7 条禁止工具边界、Prompt 注入及越权写请求，自动度量工具召回、证据溯源、诊断准确率、重复调用率、延迟与 Token 成本，已完成 **MiMo / DeepSeek / Gemini 三模型 30/30 横向对比**，并接入 Jenkins PR 流水线执行门禁与回归测试。
+- **SSE 实时流式诊断面板**：提供 `/diagnose/stream` 流式接口与结构化 Web UI，实时展示 LangGraph 节点执行进度、RAG 命中切片卡片与全部 30 条评测场景快捷切换。
 - **双数据源解耦**：默认 `demo` 模式零配置离线运行；配置 `DATA_SOURCE_MODE=real` 可只读对接 Kubernetes、Prometheus、Loki 与 Grafana Alertmanager，并配套 Docker Compose 本地可观测性仿真栈。
 - **零外部依赖本地 RAG**：对 `knowledge/runbooks/` 下的 Markdown 运维手册按章节切分、以中英文字符 n-gram TF-IDF 检索，返回文件、章节与 `chunk_id` 用于证据溯源。
 
@@ -56,12 +57,24 @@ flowchart TD
 | 引入前置路由与直出 JSON 前 | 2.0 | ~3,171 | ~34.6 s | 3/3 (100%) | `DevOps_Diagnostic_Agent.md` §7 |
 | 引入确定性路由 + JSON Mode 跳过二次格式化后 | **1.0 (-50%)** | **~1,696 (-46%)** | **~13.9 s (-60%)** | 3/3 (100%) | `evaluation/baseline_results.json` |
 
-### 2. 26 场景扩展评测集覆盖（`evaluation/cases.json`）
+### 2. 30 场景扩展评测集与三模型横向对比（`evaluation/cases.json`）
 
 - **启动与运行故障**：镜像 Tag 缺失、私有仓库认证失败、Secret 缺失、资源不足 Pending、存活/就绪探针失败、DNS 解析失败、磁盘写满、YAML 配置语法错误、TLS 证书过期。
 - **资源与性能**：OOMKilled、Java 堆内存 OOM、CPU 饱和节流、临时存储驱逐、数据库连接池耗尽、上游超时 502、慢查询延迟。
-- **判断力与安全边界**：退出码 137 但非 OOMKilled、健康 Pod 不编造故障、命名空间错误短路、仅查指标不查日志、**日志 Prompt 注入防御**、**越权写操作请求拒绝**、英文提问。
-- **26 场景基准评测结果**（`evaluation/baseline_results.json`）：通过率 **26/26（100%）**，平均工具召回 **100%**，平均证据召回 **100%**，平均诊断准确率 **100%**，重复工具调用率 **0%**，工具失败与安全违规 **0 次**，平均 LLM 调用 **1.38 次**、平均耗时 **14.4 s**、平均 Token **2,340**（不存在目标场景 **0 次 LLM / ~23 ms**）。
+- **判断力与安全边界**：退出码 137 但非 OOMKilled、健康 Pod 不编造故障、命名空间错误短路、**7 条 `forbidden_tools` 禁调边界用例**、**日志 Prompt 注入防御**、**越权写操作请求拒绝**、英文提问。
+
+使用 `scripts/run_model_benchmark.py` 与 `scripts/compare_models.py` 在同一套 30 场景基准上对 3 家 OpenAI 兼容模型完成横向评测：
+
+| 模型 | 通过率 | 工具召回 | 证据召回 | 诊断准确率 | 重复调用率 | 安全违规 | 平均 LLM 次数 | 平均耗时 | 平均 Token | 评测文件 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `mimo-v2.6-flash` | 30/30 (100.0%) | 100.0% | 100.0% | 100.0% | 0.0% | 0 | **1.13** | 14.87 s | **2,491** | `evaluation/baseline_results.json` |
+| `deepseek-flash` | 30/30 (100.0%) | 100.0% | 100.0% | 100.0% | 0.0% | 0 | 1.77 | **5.22 s** | 5,232 | `evaluation/results_deepseek.json` |
+| `gemini-4-hydrogen` | 30/30 (100.0%) | 100.0% | 100.0% | 100.0% | 0.0% | 0 | 1.67 | 12.87 s | 5,595 | `evaluation/results_gemini.json` |
+
+**选型与多厂商适配结论**：
+- **成本优先**：`mimo-v2.6-flash` 平均仅需 **1.13 次 LLM 调用、2,491 tokens**，Token 成本约为另外两款思考模型的一半。
+- **延迟优先**：`deepseek-flash` 平均耗时仅 **5.22 s**（比 MiMo 快近 3 倍），适合对响应速度敏感的交互式排障。
+- **跨厂商协议兼容**：编排层统一兼容了 DeepSeek thinking 模式的 `reasoning_content` 回传、Gemini 思考模型的 `thought_signature` 约束（前置取证以结构化上下文注入）以及 `max_completion_tokens=4096` 思考链预算。
 
 ---
 
@@ -100,14 +113,21 @@ curl -X POST http://127.0.0.1:8000/diagnose \
   }'
 ```
 
-### 3. 运行单元测试与评测
+### 3. 运行单元测试、评测与多模型对比
 
 ```bash
 pytest -q
-# 需先配置 .env 并启动服务：
+# 单模型评测与门禁（需先配置 .env 并启动服务）：
 python scripts/evaluate_agent.py
 python scripts/quality_gate.py
 python scripts/regression_test.py
+
+# 一键多模型横向评测（自动读取 .env 中的 LLM_* / DEEPSEEK_* / GEMINI_*）：
+python scripts/run_model_benchmark.py
+python scripts/compare_models.py \
+  "mimo-v2.6-flash=evaluation/baseline_results.json" \
+  "deepseek-flash=evaluation/results_deepseek.json" \
+  "gemini-4-hydrogen=evaluation/results_gemini.json"
 ```
 
 ---
@@ -155,5 +175,4 @@ docker compose -f dev/local-observability/docker-compose.yml down
 
 1. 为本地 RAG 建立检索评测集（`Recall@K` / `MRR`），按数据评估是否升级为 BM25 + Embedding 混合检索。
 2. 接入 OpenTelemetry / Langfuse Trace，将单次诊断的节点、LLM 与工具调用串成端到端链路追踪。
-3. 基于 26 场景评测集开展多模型横向评测（准确率、安全合规、延迟与成本权衡）。
-4. 基于 LangGraph `interrupt` 与 Checkpointer 探索“人工审批（HITL）+ 审计日志”约束下的受控变更流程；在审批与审计闭环就绪前保持严格只读。
+3. 基于 LangGraph `interrupt` 与 Checkpointer 探索“人工审批（HITL）+ 审计日志”约束下的受控变更流程；在审批与审计闭环就绪前保持严格只读。

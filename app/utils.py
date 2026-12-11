@@ -78,7 +78,7 @@ def generate_structured_report(
         response_format={
             "type": "json_object"
         },
-        max_completion_tokens=2048,
+        max_completion_tokens=4096,
         extra_body={
             "thinking": {
                 "type": "disabled"
