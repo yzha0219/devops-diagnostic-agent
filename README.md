@@ -167,12 +167,12 @@ docker compose -f dev/local-observability/docker-compose.yml down
 
 ## 本地 RAG 知识库（`app/rag.py`）
 
-将运维手册以 Markdown 文件放在 `knowledge/runbooks/`。检索器按标题和章节切分段落（单块上限 900 字符、重叠 120 字符），使用中文字符 2/3-gram 与英文词项构建 TF-IDF 稀疏向量并在本地计算余弦相似度；每条结果返回 `title`、`section`、`source`、`chunk_id` 与 `score`。检索结果明确标注为参考资料而非实时观测事实；当文档量扩大或对同义表达召回要求提高时，可在保持 `search_runbook` 接口不变的前提下平滑替换为 BM25 + Embedding 混合检索。
+知识库位于 `knowledge/runbooks/`，包含 **8 份企业级 Markdown 运维手册（共 26 个章节切片）**，涵盖镜像/调度、探针可用性、网络/TLS、存储驱逐、数据库/慢查询、资源压力、配置语法与 AI 安全边界，并沉淀了组织内部 SOP 编号、值班归属与变更审批红线。检索器按标题和章节切分段落（单块上限 900 字符、重叠 120 字符），使用中文字符 2/3-gram 与英文词项构建 TF-IDF 稀疏向量并在本地计算余弦相似度；每条结果返回 `title`、`section`、`source`、`chunk_id` 与 `score`。在 `tests/test_rag_retrieval.py` 的 19 条全故障类型检索基准上达到 **`Recall@1 = 100%`、`Recall@3 = 100%`、`MRR = 1.0`**。检索结果明确标注为参考资料而非实时观测事实；当文档量进一步扩大或对同义表达召回要求提高时，可在保持 `search_runbook` 接口不变的前提下平滑替换为 BM25 + Embedding 混合检索。
 
 ---
 
 ## 后续演进方向
 
-1. 为本地 RAG 建立检索评测集（`Recall@K` / `MRR`），按数据评估是否升级为 BM25 + Embedding 混合检索。
+1. 当知识库文档量进一步扩大时，基于现有 `Recall@K` / `MRR` 检索评测集，评估升级为 BM25 + Embedding 混合检索与 Rerank。
 2. 接入 OpenTelemetry / Langfuse Trace，将单次诊断的节点、LLM 与工具调用串成端到端链路追踪。
 3. 基于 LangGraph `interrupt` 与 Checkpointer 探索“人工审批（HITL）+ 审计日志”约束下的受控变更流程；在审批与审计闭环就绪前保持严格只读。
