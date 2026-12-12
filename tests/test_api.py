@@ -142,14 +142,18 @@ def test_discover_model_profiles_for_mimo_deepseek_gemini(monkeypatch):
     monkeypatch.setenv("LLM_BASE_URL", "https://api.xiaomimimo.com/v1")
     monkeypatch.setenv("LLM_MODEL", "mimo-v2.6-flash")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k-ds")
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "k-gem")
+    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
 
     profiles = discover_profiles()
     assert [p.name for p in profiles] == ["mimo", "deepseek", "gemini"]
     assert profiles[1].base_url == "https://api.deepseek.com/v1"
-    assert profiles[1].model == "deepseek-flash"
+    assert profiles[1].model == "deepseek-chat"
     assert profiles[2].base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
-    assert profiles[2].model == "gemini-4-hydrogen"
+    assert profiles[2].model == "gemini-2.5-flash"
 
     only_ds = discover_profiles(["deepseek"])
     assert [p.name for p in only_ds] == ["deepseek"]
