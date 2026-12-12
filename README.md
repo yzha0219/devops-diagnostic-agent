@@ -54,7 +54,7 @@ flowchart TD
 
 | 阶段 | 平均 LLM 调用次数 | 平均 Token | 平均耗时 | 通过率 | 数据来源 |
 |---|---:|---:|---:|---:|---|
-| 引入前置路由与直出 JSON 前 | 2.0 | ~3,171 | ~34.6 s | 3/3 (100%) | `DevOps_Diagnostic_Agent.md` §7 |
+| 引入前置路由与直出 JSON 前 | 2.0 | ~3,171 | ~34.6 s | 3/3 (100%) | `docs/troubleshooting_playbook.md` §7 |
 | 引入确定性路由 + JSON Mode 跳过二次格式化后 | **1.0 (-50%)** | **~1,696 (-46%)** | **~13.9 s (-60%)** | 3/3 (100%) | `evaluation/baseline_results.json` |
 
 ### 2. 30 场景扩展评测集与三模型横向对比（`evaluation/cases.json`）
