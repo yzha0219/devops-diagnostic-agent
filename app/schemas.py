@@ -75,3 +75,36 @@ class DiagnosisResponse(BaseModel):
     metrics: AgentMetrics | None = None
     trace_id: str | None = None
     trace_spans: list[TraceSpanRecord] = Field(default_factory=list)
+
+
+class RemediationProposalRequest(BaseModel):
+    action: str = Field(min_length=2, max_length=64, description="受控变更动作")
+    cluster: str = Field(default="prod-cluster", min_length=1, max_length=128)
+    namespace: str = Field(default="default", min_length=1, max_length=128)
+    target: str = Field(min_length=1, max_length=253, description="目标 Deployment 或 Pod")
+    reason: str = Field(min_length=3, max_length=1000, description="变更依据与风险说明")
+    requester: str = Field(default="oncall-alice", min_length=2, max_length=64)
+    ticket_id: str = Field(default="", max_length=64)
+    replicas: int | None = Field(default=None, ge=1, le=50)
+
+
+class RemediationDecisionRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    approver: str = Field(min_length=2, max_length=64)
+    comment: str = Field(default="", max_length=500)
+
+
+class RemediationResponse(BaseModel):
+    change_id: str
+    status: str
+    action: str
+    cluster: str
+    namespace: str
+    target: str
+    requester: str
+    approver: str | None = None
+    risk_level: str = "medium"
+    dry_run: bool = True
+    dry_run_plan: str = ""
+    rollback_plan: str = ""
+    message: str = ""

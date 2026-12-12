@@ -179,7 +179,17 @@ docker compose -f dev/local-observability/docker-compose.yml down
 
 ---
 
+## 受控变更审批工作流（LangGraph `interrupt` + Checkpointer + 审计日志）
+
+诊断链路（`/diagnose`、`/diagnose/stream`）**始终保持严格只读**；同时在 `app/remediation.py` 中独立构建了面向受监管环境的受控变更原型（默认强制 `dry_run=True`，绝不调用真实集群写 API）：
+- **白名单策略校验**：仅放行受控动作（`rollout_restart_deployment`、`scale_deployment`、`capture_heap_dump`），`delete_secret` 等破坏性动作直接拦截并写入审计日志。
+- **LangGraph `interrupt()` + `MemorySaver` Checkpointer**：生成 Dry-Run 预览与回滚预案后在 `await_human_approval` 节点挂起并持久化状态。
+- **Maker-Checker 四眼原则**：通过 `POST /remediation/{change_id}/decision` 校验 `approver != requester` 后，使用 `Command(resume=...)` 恢复执行（`executed_dry_run` 或 `rejected`）。
+- **追加式 JSONL 审计日志**：全过程记录写入 `logs/remediation_audit.jsonl`，可通过 `GET /remediation/audit` 或 Web UI 实时查阅。
+
+---
+
 ## 后续演进方向
 
 1. 当知识库文档量进一步扩大时，基于现有 `Recall@K` / `MRR` 检索评测集，评估升级为 BM25 + Embedding 混合检索与 Rerank。
-2. 基于 LangGraph `interrupt` 与 Checkpointer 探索“人工审批（HITL）+ 审计日志”约束下的受控变更流程；在审批与审计闭环就绪前保持严格只读。
+2. 将受控变更 Checkpointer 从进程内 `MemorySaver` 升级为 PostgreSQL/SQLite 持久化存储，并与企业级变更审批工单（ServiceNow / Jira）打通后再评估受限生产写操作。

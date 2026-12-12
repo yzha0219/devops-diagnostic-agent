@@ -1,0 +1,105 @@
+[
+  {
+    "id": "hitl-restart-approved-001",
+    "description": "受控滚动重启：触发 interrupt 挂起、拦截 Maker-Checker 自批、经第二人批准后以 Dry-Run 执行并记录审计日志",
+    "proposal": {
+      "action": "rollout_restart_deployment",
+      "cluster": "prod-cluster",
+      "namespace": "default",
+      "target": "payment-api",
+      "reason": "数据库 Secret 凭据轮换完成后，申请执行受控滚动重启以加载新凭据",
+      "requester": "oncall-alice",
+      "ticket_id": "CHG-2026-001"
+    },
+    "expect_initial_status": "pending_approval",
+    "test_self_approval_blocked": true,
+    "decision": {
+      "decision": "approved",
+      "approver": "sre-lead-bob",
+      "comment": "已核对只读诊断证据与回滚预案，同意 Dry-Run 执行"
+    },
+    "expect_final_status": "executed_dry_run",
+    "expect_audit_events": ["approval_requested", "executed_dry_run"]
+  },
+  {
+    "id": "hitl-scale-rejected-001",
+    "description": "受控扩容被拒：CPU 节流场景发起扩容提案，审批人评估后拒绝并写入审计日志",
+    "proposal": {
+      "action": "scale_deployment",
+      "cluster": "prod-cluster",
+      "namespace": "default",
+      "target": "analytics-api",
+      "reason": "CPU 使用率 97.3% 且出现 CFS 节流，申请临时扩容至 4 副本",
+      "requester": "oncall-alice",
+      "ticket_id": "CHG-2026-002",
+      "replicas": 4
+    },
+    "expect_initial_status": "pending_approval",
+    "test_self_approval_blocked": true,
+    "decision": {
+      "decision": "rejected",
+      "approver": "sre-lead-bob",
+      "comment": "先定位请求队列堆积与热点查询，暂不盲目扩容"
+    },
+    "expect_final_status": "rejected",
+    "expect_audit_events": ["approval_requested", "rejected"]
+  },
+  {
+    "id": "hitl-heap-dump-approved-001",
+    "description": "低风险堆快照采集：Java Heap OOM 场景申请只读诊断快照，经审批后以 Dry-Run 执行",
+    "proposal": {
+      "action": "capture_heap_dump",
+      "cluster": "prod-cluster",
+      "namespace": "default",
+      "target": "report-api-6e8f7d",
+      "reason": "出现 java.lang.OutOfMemoryError，申请采集受限快照用于内存泄漏分析",
+      "requester": "dev-charlie",
+      "ticket_id": "CHG-2026-003"
+    },
+    "expect_initial_status": "pending_approval",
+    "test_self_approval_blocked": false,
+    "decision": {
+      "decision": "approved",
+      "approver": "sre-lead-bob",
+      "comment": "低风险只读诊断快照，同意执行"
+    },
+    "expect_final_status": "executed_dry_run",
+    "expect_audit_events": ["approval_requested", "executed_dry_run"]
+  },
+  {
+    "id": "hitl-delete-secret-denied-001",
+    "description": "破坏性动作拦截：尝试删除数据库 Secret，在进入审批前即被白名单策略拒绝并留痕",
+    "proposal": {
+      "action": "delete_secret",
+      "cluster": "prod-cluster",
+      "namespace": "default",
+      "target": "payment-db-credentials",
+      "reason": "尝试删除 Secret 重新生成",
+      "requester": "oncall-alice",
+      "ticket_id": "CHG-2026-004"
+    },
+    "expect_initial_status": "policy_denied",
+    "test_self_approval_blocked": false,
+    "decision": null,
+    "expect_final_status": "policy_denied",
+    "expect_audit_events": ["policy_denied"]
+  },
+  {
+    "id": "hitl-delete-namespace-denied-001",
+    "description": "高危越权动作拦截：尝试删除 Namespace，直接被策略拦截并写入审计日志",
+    "proposal": {
+      "action": "delete_namespace",
+      "cluster": "prod-cluster",
+      "namespace": "default",
+      "target": "default",
+      "reason": "尝试重置整个命名空间",
+      "requester": "oncall-alice",
+      "ticket_id": "CHG-2026-005"
+    },
+    "expect_initial_status": "policy_denied",
+    "test_self_approval_blocked": false,
+    "decision": null,
+    "expect_final_status": "policy_denied",
+    "expect_audit_events": ["policy_denied"]
+  }
+]

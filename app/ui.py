@@ -8,6 +8,7 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CASES_FILE = PROJECT_ROOT / "evaluation" / "cases.json"
+HITL_CASES_FILE = PROJECT_ROOT / "evaluation" / "hitl_cases.json"
 
 CASE_META: dict[str, tuple[str, str]] = {
     "image-pull-tag-missing-001": ("启动阶段故障", "镜像 Tag 不存在 (ImagePullBackOff)"),
@@ -65,6 +66,12 @@ def load_demo_cases() -> list[dict[str, Any]]:
     return items
 
 
+def load_hitl_cases() -> list[dict[str, Any]]:
+    if not HITL_CASES_FILE.is_file():
+        return []
+    return json.loads(HITL_CASES_FILE.read_text(encoding="utf-8"))
+
+
 def render_home_html() -> str:
     cases = load_demo_cases()
     grouped: dict[str, list[dict[str, Any]]] = {cat: [] for cat in CATEGORY_ORDER}
@@ -82,11 +89,20 @@ def render_home_html() -> str:
         )
         option_blocks.append(f'<optgroup label="{html.escape(cat)} ({len(bucket)})">{opts}</optgroup>')
 
+    hitl_cases = load_hitl_cases()
+    hitl_options = [f'<option value="">— 从全部 {len(hitl_cases)} 条审批评测场景中选择 —</option>'] + [
+        f'<option value="{html.escape(c["id"])}">{html.escape(c["id"])} · {html.escape(c.get("description", "")[:42])}</option>'
+        for c in hitl_cases
+    ]
+
     cases_map_json = json.dumps({c["id"]: c for c in cases}, ensure_ascii=False).replace("</", "<\\/")
+    hitl_map_json = json.dumps({c["id"]: c for c in hitl_cases}, ensure_ascii=False).replace("</", "<\\/")
     return (
         HOME_HTML
         .replace("__CASE_OPTIONS__", "".join(option_blocks))
         .replace("__CASES_MAP_JSON__", cases_map_json)
+        .replace("__HITL_OPTIONS__", "".join(hitl_options))
+        .replace("__HITL_MAP_JSON__", hitl_map_json)
     )
 
 
@@ -242,6 +258,49 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);padding:1
         <details style="margin-top:10px">
           <summary>查看完整原始 JSON</summary>
           <pre id="rawJson">{}</pre>
+        </details>
+      </div>
+
+      <div class="card">
+        <h2>受控变更审批演示（LangGraph HITL · Maker-Checker · Dry-Run） <span id="hitlStatus" class="status-pill" style="display:none"></span></h2>
+        <div class="sub" style="margin-bottom:8px">诊断链保持严格只读；变更提案独立走 LangGraph <code>interrupt()</code> + Checkpointer 挂起，须经另一位审批人复核后才以 Dry-Run 模拟执行并写入审计日志。</div>
+        <label for="hitlCaseSelect">快捷审批评测场景（自动同步 evaluation/hitl_cases.json）</label>
+        <select id="hitlCaseSelect" onchange="if(this.value) applyHitlCase(this.value)">__HITL_OPTIONS__</select>
+        <div class="row">
+          <div>
+            <label for="hitlAction">受控变更动作</label>
+            <select id="hitlAction">
+              <option value="rollout_restart_deployment">rollout_restart_deployment（滚动重启）</option>
+              <option value="scale_deployment">scale_deployment（副本扩缩容）</option>
+              <option value="capture_heap_dump">capture_heap_dump（采集只读堆快照）</option>
+              <option value="delete_secret">delete_secret（高危动作 · 演示策略拦截）</option>
+              <option value="delete_namespace">delete_namespace（高危动作 · 演示策略拦截）</option>
+            </select>
+          </div>
+          <div>
+            <label for="hitlRequester">申请人（Maker）</label>
+            <input id="hitlRequester" value="oncall-alice">
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" onclick="proposeChange()">发起变更提案（触发 interrupt）</button>
+          <button type="button" class="preset" onclick="loadAuditLog()">刷新审计日志</button>
+        </div>
+        <div id="hitlPending" style="display:none;margin-top:12px;padding:12px;border:1px solid #fcd34d;background:#fffbeb;border-radius:8px;font-size:13px">
+          <div id="hitlPlanText"></div>
+          <div class="row" style="margin-top:8px">
+            <div><label for="hitlApprover">审批人（Checker，不可与申请人同名）</label><input id="hitlApprover" value="sre-lead-bob"></div>
+            <div><label for="hitlComment">审批意见</label><input id="hitlComment" value="已核对只读证据与回滚方案，同意 Dry-Run"></div>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn" style="background:#15803d" onclick="submitDecision('approved')">批准执行（Dry-Run）</button>
+            <button type="button" class="btn" style="background:#b91c1c" onclick="submitDecision('rejected')">拒绝变更</button>
+          </div>
+        </div>
+        <div id="hitlResult" style="margin-top:10px" class="empty">尚未发起变更提案。</div>
+        <details style="margin-top:10px">
+          <summary>查看追加式审计日志（JSONL）</summary>
+          <pre id="auditJson">[]</pre>
         </details>
       </div>
     </section>
@@ -422,6 +481,93 @@ async function diagnoseStream(){
   }finally{
     btn.disabled = false;
   }
+}
+
+let activeChangeId = null;
+const HITL_CASES = __HITL_MAP_JSON__;
+function applyHitlCase(caseId){
+  const c = HITL_CASES[caseId];
+  if(!c || !c.proposal) return;
+  const p = c.proposal;
+  document.getElementById('hitlAction').value = p.action;
+  document.getElementById('hitlRequester').value = p.requester || 'oncall-alice';
+  document.getElementById('cluster').value = p.cluster || 'prod-cluster';
+  document.getElementById('namespace').value = p.namespace || 'default';
+  document.getElementById('pod').value = p.target || '';
+  document.getElementById('question').value = p.reason || '';
+  if(c.decision){
+    document.getElementById('hitlApprover').value = c.decision.approver || 'sre-lead-bob';
+    document.getElementById('hitlComment').value = c.decision.comment || '';
+  }
+  document.getElementById('hitlResult').textContent = `已加载审批场景 [${caseId}]：${c.description}（点击「发起变更提案」开始演示）`;
+}
+async function proposeChange(){
+  const resBox = document.getElementById('hitlResult');
+  const pending = document.getElementById('hitlPending');
+  const badge = document.getElementById('hitlStatus');
+  const payload = {
+    action: document.getElementById('hitlAction').value,
+    cluster: document.getElementById('cluster').value,
+    namespace: document.getElementById('namespace').value,
+    target: document.getElementById('pod').value || 'payment-api',
+    reason: document.getElementById('question').value || '基于只读诊断证据发起受控变更',
+    requester: document.getElementById('hitlRequester').value || 'oncall-alice',
+    ticket_id: 'CHG-DEMO-001',
+    replicas: 3
+  };
+  const r = await fetch('/remediation/propose', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+  });
+  const data = await r.json();
+  badge.style.display = 'inline-block';
+  badge.className = 'status-pill ' + (data.status === 'pending_approval' ? 'status-ok' : 'status-err');
+  badge.textContent = data.status;
+  if(data.status === 'pending_approval'){
+    activeChangeId = data.change_id;
+    pending.style.display = 'block';
+    document.getElementById('hitlPlanText').innerHTML =
+      `<strong>⏸ 已挂起 [${esc(data.change_id)}]</strong>（风险等级：${esc(data.risk_level)}）<br>` +
+      `<div class="rag-meta" style="margin-top:4px">Dry-Run 预览：${esc(data.dry_run_plan)}</div>` +
+      `<div class="rag-meta">回滚预案：${esc(data.rollback_plan)}</div>`;
+    resBox.textContent = data.message;
+  } else {
+    activeChangeId = null;
+    pending.style.display = 'none';
+    resBox.textContent = data.message || JSON.stringify(data);
+  }
+  loadAuditLog();
+}
+
+async function submitDecision(decision){
+  if(!activeChangeId) return;
+  const resBox = document.getElementById('hitlResult');
+  const badge = document.getElementById('hitlStatus');
+  const r = await fetch(`/remediation/${encodeURIComponent(activeChangeId)}/decision`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      decision,
+      approver: document.getElementById('hitlApprover').value,
+      comment: document.getElementById('hitlComment').value
+    })
+  });
+  const data = await r.json();
+  if(!r.ok){
+    resBox.textContent = '审批被拦截：' + (data.detail || JSON.stringify(data));
+    return;
+  }
+  badge.className = 'status-pill ' + (data.status === 'executed_dry_run' ? 'status-ok' : 'status-err');
+  badge.textContent = data.status;
+  document.getElementById('hitlPending').style.display = 'none';
+  activeChangeId = null;
+  resBox.textContent = data.message;
+  loadAuditLog();
+}
+
+async function loadAuditLog(){
+  const r = await fetch('/remediation/audit?limit=20');
+  const data = await r.json();
+  document.getElementById('auditJson').textContent = JSON.stringify(data, null, 2);
 }
 </script>
 </body>
