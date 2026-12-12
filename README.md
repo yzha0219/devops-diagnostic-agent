@@ -9,7 +9,7 @@
 - **LangGraph 混合编排（规则与模型职责解耦）**：将目标状态初筛、明确故障前置路由、无目标 0-LLM 短路交由确定性 Python 节点；将非结构化日志语义关联、多源信号交叉归因与带引用报告生成交由大模型。
 - **多层只读安全护栏**：5 个外部工具严格只读，结合工具白名单、服务端请求作用域强制锁定（防跨集群/跨 Namespace 越权）、防重复调用、步数熔断、防 Prompt 注入隔离及**输出侧只读拒绝声明校验**。
 - **30 用例评测 + 多模型对比 + CI 质量门禁**：覆盖启动/运行故障、资源瓶颈、误导性信号（Exit 137 非 OOM）、7 条禁止工具边界、Prompt 注入及越权写请求，自动度量工具召回、证据溯源、诊断准确率、重复调用率、延迟与 Token 成本，已完成 **MiMo / DeepSeek / Gemini 三模型 30/30 横向对比**，并接入 Jenkins PR 流水线执行门禁与回归测试。
-- **SSE 实时流式诊断面板**：提供 `/diagnose/stream` 流式接口与结构化 Web UI，实时展示 LangGraph 节点执行进度、RAG 命中切片卡片与全部 30 条评测场景快捷切换。
+- **SSE 实时流式诊断面板 + OpenTelemetry / Langfuse Trace**：提供 `/diagnose/stream` 流式接口与结构化 Web UI，实时展示 LangGraph 节点执行进度、RAG 命中切片卡片、30 条评测场景快捷切换与端到端 **OpenTelemetry Span 瀑布图**（支持一键导出至 Langfuse v3 / Jaeger / Grafana Tempo）。
 - **双数据源解耦**：默认 `demo` 模式零配置离线运行；配置 `DATA_SOURCE_MODE=real` 可只读对接 Kubernetes、Prometheus、Loki 与 Grafana Alertmanager，并配套 Docker Compose 本地可观测性仿真栈。
 - **零外部依赖本地 RAG**：对 `knowledge/runbooks/` 下的 Markdown 运维手册按章节切分、以中英文字符 n-gram TF-IDF 检索，返回文件、章节与 `chunk_id` 用于证据溯源。
 
@@ -171,8 +171,15 @@ docker compose -f dev/local-observability/docker-compose.yml down
 
 ---
 
+## 端到端链路追踪（OpenTelemetry / Langfuse）
+
+项目在 `app/tracing.py` 中基于 **OpenTelemetry SDK** 构建了完整的端到端 Trace（`diagnosis.run` → LangGraph 节点 → `gen_ai` LLM Generation → 只读 Tool 调用）：
+- **零配置本地可用**：每次诊断均生成标准 W3C 32 位 `trace_id`（通过 `X-Trace-Id` 响应头及 `DiagnosisResponse.trace_id / trace_spans` 返回），Web UI 自动渲染父子层级 **Span 瀑布图**。
+- **原生对接 Langfuse v3 / OTLP Collector**：在 `.env` 中配置 `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY`（可选 `LANGFUSE_HOST`）即可自动通过 Langfuse 原生 OTLP/HTTP 协议上报带 `gen_ai.usage.*` Token 与 `langfuse.observation.type` 属性的 Trace；也可配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 导出至 Jaeger / Grafana Tempo。
+
+---
+
 ## 后续演进方向
 
 1. 当知识库文档量进一步扩大时，基于现有 `Recall@K` / `MRR` 检索评测集，评估升级为 BM25 + Embedding 混合检索与 Rerank。
-2. 接入 OpenTelemetry / Langfuse Trace，将单次诊断的节点、LLM 与工具调用串成端到端链路追踪。
-3. 基于 LangGraph `interrupt` 与 Checkpointer 探索“人工审批（HITL）+ 审计日志”约束下的受控变更流程；在审批与审计闭环就绪前保持严格只读。
+2. 基于 LangGraph `interrupt` 与 Checkpointer 探索“人工审批（HITL）+ 审计日志”约束下的受控变更流程；在审批与审计闭环就绪前保持严格只读。
