@@ -4,7 +4,7 @@ import json
 import logging
 import os
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from app.agent import run_agent, run_agent_stream
@@ -40,9 +40,12 @@ def list_demo_cases() -> list[dict]:
 
 
 @app.post("/diagnose", response_model=DiagnosisResponse)
-def diagnose(request: DiagnoseRequest) -> DiagnosisResponse:
+def diagnose(request: DiagnoseRequest, response: Response) -> DiagnosisResponse:
     try:
-        return run_agent(request)
+        result = run_agent(request)
+        if result.trace_id:
+            response.headers["X-Trace-Id"] = result.trace_id
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

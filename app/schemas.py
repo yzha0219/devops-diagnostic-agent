@@ -47,6 +47,17 @@ class AgentMetrics(BaseModel):
     tool_failure_count: int = 0
 
 
+class TraceSpanRecord(BaseModel):
+    span_id: str
+    parent_span_id: str | None = None
+    name: str
+    observation_type: str = "span"
+    start_offset_ms: float = 0.0
+    duration_ms: float = 0.0
+    status: str = "ok"
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
 class DiagnosisResponse(BaseModel):
     mode: Literal["demo", "llm"]
     question: str
@@ -62,3 +73,5 @@ class DiagnosisResponse(BaseModel):
         "no_final_answer",
     ] = "completed"
     metrics: AgentMetrics | None = None
+    trace_id: str | None = None
+    trace_spans: list[TraceSpanRecord] = Field(default_factory=list)

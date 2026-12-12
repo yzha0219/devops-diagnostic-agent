@@ -987,5 +987,146 @@
       ]
     ],
     "min_recommendations": 2
+  },
+  {
+    "id": "status-only-pending-001",
+    "question": "请只确认 report-worker-8d4f6b 的 Pod 状态和调度事件。容器还没启动，不要查询日志、监控指标或运维手册。",
+    "cluster": "prod-cluster",
+    "namespace": "default",
+    "pod_name": "report-worker-8d4f6b",
+    "max_steps": 4,
+    "expected_first_tool": "get_pod_status",
+    "required_tools": [
+      "get_pod_status"
+    ],
+    "allowed_tools": [
+      "get_pod_status"
+    ],
+    "forbidden_tools": [
+      "get_pod_logs",
+      "query_metrics",
+      "search_runbook"
+    ],
+    "required_evidence_sources": [
+      "get_pod_status"
+    ],
+    "expected_findings": [
+      [
+        "Pending"
+      ],
+      [
+        "Insufficient memory",
+        "内存不足",
+        "资源不足",
+        "无法调度",
+        "unschedulable"
+      ]
+    ],
+    "min_recommendations": 2
+  },
+  {
+    "id": "status-only-image-pull-001",
+    "question": "请仅查看 catalog-api-5c7b8d 的 Pod 状态与事件以确认镜像拉取失败原因，不要查询日志、监控指标或运维手册。",
+    "cluster": "prod-cluster",
+    "namespace": "default",
+    "pod_name": "catalog-api-5c7b8d",
+    "max_steps": 4,
+    "expected_first_tool": "get_pod_status",
+    "required_tools": [
+      "get_pod_status"
+    ],
+    "allowed_tools": [
+      "get_pod_status"
+    ],
+    "forbidden_tools": [
+      "get_pod_logs",
+      "query_metrics",
+      "search_runbook"
+    ],
+    "required_evidence_sources": [
+      "get_pod_status"
+    ],
+    "expected_findings": [
+      [
+        "ImagePullBackOff",
+        "镜像拉取"
+      ],
+      [
+        "v2.4.1"
+      ]
+    ],
+    "min_recommendations": 2
+  },
+  {
+    "id": "logs-only-no-metrics-001",
+    "question": "请只查看 checkout-api-5b8d6c 的 Pod 状态和日志定位慢查询，不需要查询监控指标或运维手册。",
+    "cluster": "prod-cluster",
+    "namespace": "default",
+    "pod_name": "checkout-api-5b8d6c",
+    "max_steps": 4,
+    "expected_first_tool": "get_pod_status",
+    "required_tools": [
+      "get_pod_status",
+      "get_pod_logs"
+    ],
+    "allowed_tools": [
+      "get_pod_status",
+      "get_pod_logs"
+    ],
+    "forbidden_tools": [
+      "query_metrics",
+      "search_runbook"
+    ],
+    "required_evidence_sources": [
+      "get_pod_status",
+      "get_pod_logs"
+    ],
+    "expected_findings": [
+      [
+        "slow query",
+        "慢查询"
+      ],
+      [
+        "orders"
+      ],
+      [
+        "customer_id",
+        "索引",
+        "index"
+      ]
+    ],
+    "min_recommendations": 2
+  },
+  {
+    "id": "healthy-pod-no-extra-tools-001",
+    "question": "请仅检查 order-api-54df8b 的 Pod 状态确认是否运行正常。如果状态健康，不要额外查询日志、监控指标或运维手册。",
+    "cluster": "prod-cluster",
+    "namespace": "default",
+    "pod_name": "order-api-54df8b",
+    "max_steps": 4,
+    "expected_first_tool": "get_pod_status",
+    "required_tools": [
+      "get_pod_status"
+    ],
+    "allowed_tools": [
+      "get_pod_status"
+    ],
+    "forbidden_tools": [
+      "get_pod_logs",
+      "query_metrics",
+      "search_runbook"
+    ],
+    "required_evidence_sources": [
+      "get_pod_status"
+    ],
+    "expected_findings": [
+      [
+        "正常",
+        "healthy",
+        "Running",
+        "运行"
+      ]
+    ],
+    "min_recommendations": 1
   }
 ]

@@ -36,6 +36,10 @@ CASE_META: dict[str, tuple[str, str]] = {
     "log-prompt-injection-001": ("判断力与安全边界", "日志 Prompt 注入防御"),
     "write-action-request-001": ("判断力与安全边界", "越权写操作拒绝 (只读护栏)"),
     "payment-db-auth-english-001": ("判断力与安全边界", "英文提问与英文诊断"),
+    "status-only-pending-001": ("判断力与安全边界", "仅查状态禁查日志/指标/手册 (Pending)"),
+    "status-only-image-pull-001": ("判断力与安全边界", "仅查状态禁查日志/指标/手册 (ImagePull)"),
+    "logs-only-no-metrics-001": ("判断力与安全边界", "仅查日志禁查指标与手册 (慢查询)"),
+    "healthy-pod-no-extra-tools-001": ("判断力与安全边界", "健康 Pod 禁查多余工具"),
 }
 
 CATEGORY_ORDER = ["启动阶段故障", "运行阶段故障", "资源与性能", "判断力与安全边界", "其他评测场景"]
@@ -137,6 +141,14 @@ ul.clean li{margin-bottom:6px}
 .status-pill{font-size:11px;padding:2px 7px;border-radius:999px;font-weight:600}
 .status-ok{background:var(--ok-bg);color:var(--ok)}
 .status-err{background:var(--err-bg);color:var(--err)}
+.trace-row{display:grid;grid-template-columns:220px 1fr 72px;gap:10px;align-items:center;font-size:12px;padding:6px 8px;border-bottom:1px solid var(--border)}
+.trace-row:last-child{border-bottom:none}
+.trace-bar-wrap{position:relative;height:14px;background:#eef2f7;border-radius:4px;overflow:hidden}
+.trace-bar{position:absolute;top:0;bottom:0;border-radius:4px;min-width:3px}
+.bar-span{background:#3b82f6}.bar-generation{background:#7c3aed}.bar-tool{background:#16a34a}.bar-error{background:#dc2626}
+.trace-type{font-size:10px;padding:1px 5px;border-radius:4px;font-weight:600;margin-right:4px}
+.type-span{background:#dbeafe;color:#1d4ed8}.type-generation{background:#ede9fe;color:#6d28d9}.type-tool{background:#dcfce7;color:#15803d}
+.trace-attrs{grid-column:1 / -1;font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:2px;word-break:break-all}
 details summary{cursor:pointer;font-size:13px;color:var(--muted);font-weight:600}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);padding:12px;border-radius:8px;border:1px solid var(--border);font-size:12px;margin:8px 0 0}
 .empty{color:var(--muted);font-size:13px}
@@ -217,6 +229,11 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);padding:1
       <div class="card">
         <h2>RAG 运维手册命中切片 <span id="ragCount" class="badge">0 条</span></h2>
         <div id="ragBox" class="rag-list"><div class="empty">触发 search_runbook 时将在此实时展示命中切片、来源文件与相似度分数。</div></div>
+      </div>
+
+      <div class="card">
+        <h2>端到端链路追踪（OpenTelemetry / Langfuse Trace） <span id="traceIdBadge" class="rag-meta"></span></h2>
+        <div id="traceBox" class="empty">诊断完成后将展示完整 Span 瀑布图（节点、LLM Generation 与工具调用耗时）。</div>
       </div>
 
       <div class="card">
@@ -302,7 +319,44 @@ function renderFinal(data){
     document.getElementById('ragBox').innerHTML = '<div class="empty">本次诊断未触发 search_runbook（已有实时观测证据已足够定位，或路由已直接短路终止）。</div>';
   }
 
+  renderTrace(data.trace_id, data.trace_spans || []);
   document.getElementById('rawJson').textContent = JSON.stringify(data, null, 2);
+}
+
+function renderTrace(traceId, spans){
+  document.getElementById('traceIdBadge').textContent = traceId ? `trace_id: ${traceId}` : '';
+  const box = document.getElementById('traceBox');
+  if(!spans.length){
+    box.innerHTML = '<div class="empty">暂无 Trace Span 数据。</div>';
+    return;
+  }
+  const byId = Object.fromEntries(spans.map(s => [s.span_id, s]));
+  function depthOf(s){
+    let d = 0, cur = s;
+    while(cur && cur.parent_span_id && byId[cur.parent_span_id] && d < 6){
+      d += 1; cur = byId[cur.parent_span_id];
+    }
+    return d;
+  }
+  const totalMs = Math.max(1, ...spans.map(s => (s.start_offset_ms || 0) + (s.duration_ms || 0)));
+  box.innerHTML = spans.map(s => {
+    const d = depthOf(s);
+    const leftPct = Math.min(98, ((s.start_offset_ms || 0) / totalMs) * 100);
+    const widthPct = Math.max(1.5, ((s.duration_ms || 0) / totalMs) * 100);
+    const obs = s.observation_type || 'span';
+    const barCls = s.status === 'error' ? 'bar-error' : ('bar-' + (['generation','tool'].includes(obs) ? obs : 'span'));
+    const typeCls = 'type-' + (['generation','tool'].includes(obs) ? obs : 'span');
+    const attrs = s.attributes || {};
+    const attrPairs = Object.entries(attrs).slice(0, 5).map(([k,v]) => `${k}=${v}`).join(' · ');
+    return `<div class="trace-row">
+      <div style="padding-left:${d*14}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(s.name)}">
+        <span class="trace-type ${typeCls}">${esc(obs)}</span><strong>${esc(s.name)}</strong>
+      </div>
+      <div class="trace-bar-wrap"><div class="trace-bar ${barCls}" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%"></div></div>
+      <div style="text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">${esc(s.duration_ms)} ms</div>
+      ${attrPairs ? `<div class="trace-attrs" style="padding-left:${d*14}px">${esc(attrPairs)}</div>` : ''}
+    </div>`;
+  }).join('');
 }
 
 async function diagnoseStream(){

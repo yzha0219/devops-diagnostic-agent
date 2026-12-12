@@ -88,12 +88,13 @@ def test_home_renders_structured_ui_and_rag_section():
     assert "wrong-namespace-001" in response.text
 
 
-def test_cases_endpoint_lists_all_26_evaluation_cases():
+def test_cases_endpoint_lists_all_evaluation_cases():
     response = client.get("/cases")
     assert response.status_code == 200
     cases = response.json()
-    assert len(cases) == 26
+    assert len(cases) == 30
     assert any(c["id"] == "wrong-namespace-001" and c["namespace"] == "staging" for c in cases)
+    assert any(c["id"] == "status-only-pending-001" for c in cases)
 
 
 def test_diagnose_stream_emits_steps_rag_chunks_and_final():
@@ -131,4 +132,24 @@ def test_compare_models_renders_markdown_table():
     row = summarize_report("mimo-v2.6-flash", baseline)
     table = render_markdown_table([row])
     assert "mimo-v2.6-flash" in table
-    assert "26/26 (100.0%)" in table
+    assert f"{baseline['passed']}/{baseline['total_cases']} ({baseline['pass_rate']:.1%})" in table
+
+
+def test_discover_model_profiles_for_mimo_deepseek_gemini(monkeypatch):
+    from scripts.run_model_benchmark import discover_profiles
+
+    monkeypatch.setenv("LLM_API_KEY", "k-mimo")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.xiaomimimo.com/v1")
+    monkeypatch.setenv("LLM_MODEL", "mimo-v2.6-flash")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k-ds")
+    monkeypatch.setenv("GEMINI_API_KEY", "k-gem")
+
+    profiles = discover_profiles()
+    assert [p.name for p in profiles] == ["mimo", "deepseek", "gemini"]
+    assert profiles[1].base_url == "https://api.deepseek.com/v1"
+    assert profiles[1].model == "deepseek-flash"
+    assert profiles[2].base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
+    assert profiles[2].model == "gemini-4-hydrogen"
+
+    only_ds = discover_profiles(["deepseek"])
+    assert [p.name for p in only_ds] == ["deepseek"]
