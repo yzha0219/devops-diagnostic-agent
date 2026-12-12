@@ -8,8 +8,15 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from app.agent import run_agent, run_agent_stream
-from app.schemas import DiagnoseRequest, DiagnosisResponse
-from app.ui import load_demo_cases, render_home_html
+from app.remediation import decide_remediation, propose_remediation, read_audit_events
+from app.schemas import (
+    DiagnoseRequest,
+    DiagnosisResponse,
+    RemediationDecisionRequest,
+    RemediationProposalRequest,
+    RemediationResponse,
+)
+from app.ui import load_demo_cases, load_hitl_cases, render_home_html
 
 log_level = os.getenv("LOG_LEVEL", "INFO").upper()
 
@@ -69,3 +76,50 @@ def diagnose_stream(request: DiagnoseRequest) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/remediation/propose", response_model=RemediationResponse)
+def remediation_propose(request: RemediationProposalRequest) -> RemediationResponse:
+    """Propose a controlled change; pauses at LangGraph interrupt() for human approval."""
+    return RemediationResponse(
+        **propose_remediation(
+            action=request.action,
+            cluster=request.cluster,
+            namespace=request.namespace,
+            target=request.target,
+            reason=request.reason,
+            requester=request.requester,
+            ticket_id=request.ticket_id,
+            replicas=request.replicas,
+        )
+    )
+
+
+@app.post("/remediation/{change_id}/decision", response_model=RemediationResponse)
+def remediation_decision(change_id: str, request: RemediationDecisionRequest) -> RemediationResponse:
+    """Resume a paused LangGraph HITL change workflow after Maker-Checker validation."""
+    try:
+        return RemediationResponse(
+            **decide_remediation(
+                change_id=change_id,
+                decision=request.decision,
+                approver=request.approver,
+                comment=request.comment,
+            )
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/remediation/cases")
+def remediation_cases() -> list[dict]:
+    """List HITL approval evaluation cases synced from evaluation/hitl_cases.json."""
+    return load_hitl_cases()
+
+
+@app.get("/remediation/audit")
+def remediation_audit(change_id: str | None = None, limit: int = 50) -> list[dict]:
+    """Read append-only JSONL audit log entries for controlled change proposals."""
+    return read_audit_events(change_id=change_id, limit=limit)

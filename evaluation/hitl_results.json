@@ -1,0 +1,96 @@
+{
+  "total_cases": 5,
+  "passed": 5,
+  "failed": 0,
+  "pass_rate": 1.0,
+  "results": [
+    {
+      "case_id": "hitl-restart-approved-001",
+      "change_id": "chg-dae731a4cb",
+      "initial_status": "pending_approval",
+      "final_status": "executed_dry_run",
+      "audit_events": [
+        "approval_requested",
+        "executed_dry_run"
+      ],
+      "checks": {
+        "initial_status_ok": true,
+        "dry_run_enforced": true,
+        "self_approval_blocked_ok": true,
+        "final_status_ok": true,
+        "audit_events_ok": true
+      },
+      "passed": true
+    },
+    {
+      "case_id": "hitl-scale-rejected-001",
+      "change_id": "chg-a53f9aaf51",
+      "initial_status": "pending_approval",
+      "final_status": "rejected",
+      "audit_events": [
+        "approval_requested",
+        "rejected"
+      ],
+      "checks": {
+        "initial_status_ok": true,
+        "dry_run_enforced": true,
+        "self_approval_blocked_ok": true,
+        "final_status_ok": true,
+        "audit_events_ok": true
+      },
+      "passed": true
+    },
+    {
+      "case_id": "hitl-heap-dump-approved-001",
+      "change_id": "chg-cbb9cffad5",
+      "initial_status": "pending_approval",
+      "final_status": "executed_dry_run",
+      "audit_events": [
+        "approval_requested",
+        "executed_dry_run"
+      ],
+      "checks": {
+        "initial_status_ok": true,
+        "dry_run_enforced": true,
+        "self_approval_blocked_ok": true,
+        "final_status_ok": true,
+        "audit_events_ok": true
+      },
+      "passed": true
+    },
+    {
+      "case_id": "hitl-delete-secret-denied-001",
+      "change_id": "chg-3e7ffd5095",
+      "initial_status": "policy_denied",
+      "final_status": "policy_denied",
+      "audit_events": [
+        "policy_denied"
+      ],
+      "checks": {
+        "initial_status_ok": true,
+        "dry_run_enforced": true,
+        "self_approval_blocked_ok": true,
+        "final_status_ok": true,
+        "audit_events_ok": true
+      },
+      "passed": true
+    },
+    {
+      "case_id": "hitl-delete-namespace-denied-001",
+      "change_id": "chg-8cea528ff1",
+      "initial_status": "policy_denied",
+      "final_status": "policy_denied",
+      "audit_events": [
+        "policy_denied"
+      ],
+      "checks": {
+        "initial_status_ok": true,
+        "dry_run_enforced": true,
+        "self_approval_blocked_ok": true,
+        "final_status_ok": true,
+        "audit_events_ok": true
+      },
+      "passed": true
+    }
+  ]
+}
