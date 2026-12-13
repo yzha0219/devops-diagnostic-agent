@@ -1,5 +1,7 @@
 # DevOps 故障诊断 AI Agent
 
+[English](README.en.md) | **中文**
+
 面向生产环境故障排查的**只读型 AI Agent**，基于 **FastAPI + LangGraph** 实现“确定性规则 + 大模型推理”混合编排，配套 **30 场景自动化评测集、3 模型横向基准对比、Jenkins PR 质量门禁、只读安全护栏、SSE 实时流式 Web UI、真实可观测性数据源适配器与零外部依赖本地 RAG**。
 
 ---
@@ -54,7 +56,7 @@ flowchart TD
 
 | 阶段 | 平均 LLM 调用次数 | 平均 Token | 平均耗时 | 通过率 | 数据来源 |
 |---|---:|---:|---:|---:|---|
-| 引入前置路由与直出 JSON 前 | 2.0 | ~3,171 | ~34.6 s | 3/3 (100%) | `DevOps_Diagnostic_Agent.md` §7 |
+| 引入前置路由与直出 JSON 前 | 2.0 | ~3,171 | ~34.6 s | 3/3 (100%) | `docs/troubleshooting_playbook.md` §7 |
 | 引入确定性路由 + JSON Mode 跳过二次格式化后 | **1.0 (-50%)** | **~1,696 (-46%)** | **~13.9 s (-60%)** | 3/3 (100%) | `evaluation/baseline_results.json` |
 
 ### 2. 30 场景扩展评测集与三模型横向对比（`evaluation/cases.json`）

@@ -7,10 +7,6 @@ try:
     from dotenv import load_dotenv
     from pathlib import Path
     env_path = Path(__file__).resolve().parent.parent / ".env"
-    print("__file__       =", __file__)
-    print("env_path       =", env_path)
-    print("exists         =", env_path.exists())
-    print("is_file        =", env_path.is_file())
     load_dotenv(dotenv_path=env_path, override=False)
 except ImportError:
     # Environment variables may still be exported by the shell.
