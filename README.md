@@ -1,5 +1,7 @@
 # DevOps 故障诊断 AI Agent
 
+[English](README.en.md) | **中文**
+
 面向生产环境故障排查的**只读型 AI Agent**，基于 **FastAPI + LangGraph** 实现“确定性规则 + 大模型推理”混合编排，配套 **30 场景自动化评测集、3 模型横向基准对比、Jenkins PR 质量门禁、只读安全护栏、SSE 实时流式 Web UI、真实可观测性数据源适配器与零外部依赖本地 RAG**。
 
 ---
