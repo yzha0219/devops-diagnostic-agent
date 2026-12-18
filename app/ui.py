@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from app.config import llm_demo_passcode
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CASES_FILE = PROJECT_ROOT / "evaluation" / "cases.json"
 HITL_CASES_FILE = PROJECT_ROOT / "evaluation" / "hitl_cases.json"
@@ -97,12 +99,14 @@ def render_home_html() -> str:
 
     cases_map_json = json.dumps({c["id"]: c for c in cases}, ensure_ascii=False).replace("</", "<\\/")
     hitl_map_json = json.dumps({c["id"]: c for c in hitl_cases}, ensure_ascii=False).replace("</", "<\\/")
+    passcode_required = "true" if llm_demo_passcode() else "false"
     return (
         HOME_HTML
         .replace("__CASE_OPTIONS__", "".join(option_blocks))
         .replace("__CASES_MAP_JSON__", cases_map_json)
         .replace("__HITL_OPTIONS__", "".join(hitl_options))
         .replace("__HITL_MAP_JSON__", hitl_map_json)
+        .replace("__PASSCODE_REQUIRED__", passcode_required)
     )
 
 
@@ -175,7 +179,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);padding:1
   <header>
     <div>
       <h1>DevOps 故障诊断 AI Agent</h1>
-      <div class="sub">LangGraph 混合编排 · 实时 SSE 执行进度 · RAG 切片溯源 · 26 用例评测门禁</div>
+      <div class="sub">LangGraph 混合编排 · 实时 SSE 执行进度 · RAG 切片溯源 · 30 个用例评测门禁</div>
     </div>
     <div class="badges">
       <span class="badge ro">严格只读护栏</span>
@@ -206,11 +210,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);padding:1
       <div class="row">
         <div><label for="pod">Pod 名称</label><input id="pod" value="payment-api-7d9c7d"></div>
         <div><label for="mode">运行模式</label>
-          <select id="mode">
+          <select id="mode" onchange="togglePasscodeField()">
             <option value="demo">Demo（离线模拟数据）</option>
             <option value="llm">LLM（真实模型 + LangGraph）</option>
           </select>
         </div>
+      </div>
+      <div id="passcodeWrap" style="display:none;margin-top:8px">
+        <label for="passcode">LLM 演示口令（仅公网 LLM 模式需要，Demo 模式免费开放）</label>
+        <input id="passcode" type="password" autocomplete="off" placeholder="输入演示口令（X-Demo-Passcode）" oninput="sessionStorage.setItem('llm_demo_passcode', this.value)">
       </div>
       <div class="actions">
         <button id="runBtn" class="btn" onclick="diagnoseStream()">开始实时诊断</button>
@@ -309,6 +317,19 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--code);padding:1
 
 <script>
 const CASES = __CASES_MAP_JSON__;
+const PASSCODE_REQUIRED = __PASSCODE_REQUIRED__;
+function togglePasscodeField(){
+  const wrap = document.getElementById('passcodeWrap');
+  if(!wrap) return;
+  const isLlm = document.getElementById('mode').value === 'llm';
+  wrap.style.display = (PASSCODE_REQUIRED && isLlm) ? 'block' : 'none';
+}
+(function initPasscode(){
+  const saved = sessionStorage.getItem('llm_demo_passcode');
+  const el = document.getElementById('passcode');
+  if(el && saved) el.value = saved;
+  togglePasscodeField();
+})();
 function applyCase(caseId){
   const c = CASES[caseId];
   if(!c) return;
@@ -439,14 +460,24 @@ async function diagnoseStream(){
     mode: document.getElementById('mode').value
   };
   try{
+    const reqHeaders = {'Content-Type': 'application/json'};
+    const passcodeEl = document.getElementById('passcode');
+    if(payload.mode === 'llm' && passcodeEl && passcodeEl.value.trim()){
+      reqHeaders['X-Demo-Passcode'] = passcodeEl.value.trim();
+    }
     const resp = await fetch('/diagnose/stream', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: reqHeaders,
       body: JSON.stringify(payload)
     });
     if(!resp.ok){
       const errText = await resp.text();
-      throw new Error(`HTTP ${resp.status}: ${errText}`);
+      let detail = errText;
+      try{
+        const parsed = JSON.parse(errText);
+        if(parsed && parsed.detail) detail = parsed.detail;
+      }catch(_e){}
+      throw new Error(`HTTP ${resp.status}: ${detail}`);
     }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();

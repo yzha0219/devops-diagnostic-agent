@@ -55,3 +55,74 @@ def observability_token(service: str) -> str | None:
 
 def observability_timeout_seconds() -> float:
     return max(1.0, min(float(os.getenv("OBSERVABILITY_TIMEOUT_SECONDS", "8")), 30.0))
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int, *, minimum: int = 0, maximum: int = 1_000_000) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    return max(minimum, min(value, maximum))
+
+
+def llm_demo_passcode() -> str | None:
+    value = os.getenv("LLM_DEMO_PASSCODE", "").strip()
+    return value or None
+
+
+def llm_rate_limit_per_minute() -> int:
+    return _env_int("LLM_RATE_LIMIT_PER_MINUTE", 6, minimum=0, maximum=1000)
+
+
+def llm_rate_limit_per_day() -> int:
+    return _env_int("LLM_RATE_LIMIT_PER_DAY", 30, minimum=0, maximum=50000)
+
+
+def llm_global_daily_limit() -> int:
+    return _env_int("LLM_GLOBAL_DAILY_LIMIT", 200, minimum=0, maximum=500000)
+
+
+def llm_max_concurrency() -> int:
+    return _env_int("LLM_MAX_CONCURRENCY", 4, minimum=1, maximum=100)
+
+
+def llm_rate_limit_exempt_local() -> bool:
+    return _env_bool("LLM_RATE_LIMIT_EXEMPT_LOCAL", True)
+
+
+def remediation_rate_limit_per_minute() -> int:
+    return _env_int("REMEDIATION_RATE_LIMIT_PER_MINUTE", 20, minimum=0, maximum=1000)
+
+
+def trust_proxy_headers() -> bool:
+    return _env_bool("TRUST_PROXY_HEADERS", False)
+
+
+def public_demo_mode() -> bool:
+    return _env_bool("PUBLIC_DEMO_MODE", False)
+
+
+def disable_docs() -> bool:
+    return _env_bool("DISABLE_DOCS", False)
+
+
+def max_request_body_bytes() -> int:
+    return _env_int("MAX_REQUEST_BODY_BYTES", 32768, minimum=1024, maximum=10_485_760)
+
+
+def cors_allow_origins() -> list[str]:
+    raw = os.getenv("CORS_ALLOW_ORIGINS", "").strip()
+    if not raw:
+        return []
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
