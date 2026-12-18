@@ -1,3 +1,4 @@
+"""JSON serialization, structured report fallback generation, and strict report validation helpers."""
 import json
 from typing import Any
 import logging
@@ -7,6 +8,7 @@ logger = logging.getLogger(__name__)
 
 
 def as_json(value: Any) -> str:
+    """Serialize any Python value to compact UTF-8 JSON with string fallback for non-JSON types."""
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
@@ -17,7 +19,7 @@ def generate_structured_report(
     evidence: list,
     draft_text: str,
 ):
-    """基于诊断证据，生成结构化 JSON 报告。"""
+    """Fallback formatter: ask the LLM to synthesize a strict JSON report from collected evidence."""
 
     evidence_data = [
         item.model_dump()
@@ -88,7 +90,7 @@ def generate_structured_report(
 
 
 def parse_final_report(text: str) -> dict[str, Any]:
-    """解析模型生成的结构化诊断报告。"""
+    """Parse the model's JSON diagnosis report, falling back safely to raw text if malformed."""
 
     fallback = {
         "summary": text.strip() or "模型未返回诊断摘要。",
@@ -129,11 +131,10 @@ def parse_final_report(text: str) -> dict[str, Any]:
     }
 
 def decode_report_json(text: str,) -> tuple[dict[str, Any] | None, str]:
-    """
-    从模型输出中解析完整 JSON 对象。
+    """Decode the leading JSON object from model output.
 
-    允许 JSON 后面存在已知的 XML 闭合标签，
-    但不允许任意尾部文本。
+    Tolerates known trailing XML closing tags occasionally emitted by some OpenAI-compatible
+    models, but rejects arbitrary trailing prose or truncated JSON.
     """
 
     if not isinstance(text, str):
@@ -162,7 +163,7 @@ def decode_report_json(text: str,) -> tuple[dict[str, Any] | None, str]:
 
     trailing = candidate[end:].strip()
 
-    # 只允许已知的 XML 闭合标签
+    # Allow only known harmless XML closing tags after the JSON object.
     if trailing and not re.fullmatch(
         r"(?:</(?:parameter|function|tool_call)>)+",
         trailing,
@@ -179,22 +180,20 @@ def is_valid_final_report(
     text: str,
     min_recommendations: int = 2,
 ) -> bool:
-    """
-    判断模型原始报告是否可以直接使用。
-    """
+    """Return True if raw model output is a valid report JSON with non-empty summary and enough recommendations."""
 
     data, trailing = decode_report_json(text)
 
     if not isinstance(data, dict):
         return False
 
-    # 检查 summary
+    # Validate summary field.
     summary = data.get("summary")
 
     if not isinstance(summary, str) or not summary.strip():
         return False
 
-    # 检查 probable_causes
+    # Validate probable_causes field.
     causes = data.get("probable_causes")
 
     if not isinstance(causes, list):
@@ -206,7 +205,7 @@ def is_valid_final_report(
     ):
         return False
 
-    # 检查 recommendations
+    # Validate recommendations field and minimum actionable count.
     recommendations = data.get("recommendations")
 
     if not isinstance(recommendations, list):

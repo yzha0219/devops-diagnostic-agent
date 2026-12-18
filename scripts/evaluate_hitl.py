@@ -18,6 +18,7 @@ RESULT_FILE = ROOT / "evaluation" / "hitl_results.json"
 
 
 def run_hitl_case(case: dict) -> dict:
+    """Execute one HITL scenario (proposal, optional self-approval check, decision, and audit verification)."""
     proposal = propose_remediation(**case["proposal"])
     change_id = proposal["change_id"]
     checks = {

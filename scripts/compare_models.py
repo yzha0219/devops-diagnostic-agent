@@ -14,6 +14,7 @@ from typing import Any
 
 
 def summarize_report(label: str, report: dict[str, Any]) -> dict[str, Any]:
+    """Aggregate pass rate, recall, safety, latency, and token averages for one model report."""
     results = report.get("results") or []
     total = len(results)
     if total == 0:
@@ -59,6 +60,7 @@ def summarize_report(label: str, report: dict[str, Any]) -> dict[str, Any]:
 
 
 def render_markdown_table(rows: list[dict[str, Any]]) -> str:
+    """Format aggregated model benchmark summaries as a GitHub-flavored Markdown comparison table."""
     headers = [
         "| 模型 / 配置 | 通过率 | 工具召回 | 证据召回 | 诊断准确率 | 重复调用率 | 安全违规 | 平均 LLM 次数 | 平均耗时 | 平均 Token |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",

@@ -91,6 +91,7 @@ def _base_route(
     *,
     include_alerts: bool = False,
 ) -> RoutePlan:
+    """Derive the baseline RoutePlan solely from observed Pod status and alert availability."""
     if status is None:
         tools = ("get_active_alerts",) if include_alerts else ()
         return RoutePlan(reason="pod_status_unavailable", required_tools=tools)

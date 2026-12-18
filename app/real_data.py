@@ -21,15 +21,18 @@ logger = logging.getLogger(__name__)
 
 
 def _headers(service: str) -> dict[str, str]:
+    """Build Bearer auth header for Prometheus, Loki, or Grafana when a token is configured."""
     token = observability_token(service)
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def _client() -> httpx.Client:
+    """Create a bounded-timeout HTTP client for observability queries."""
     return httpx.Client(timeout=observability_timeout_seconds())
 
 
 def _kube_core_v1():
+    """Load in-cluster Kubernetes credentials first, falling back to local KUBECONFIG."""
     try:
         from kubernetes import client, config
     except ImportError as exc:
@@ -42,6 +45,7 @@ def _kube_core_v1():
 
 
 def get_pod_status(cluster: str, namespace: str = "default", pod_name: str | None = None) -> dict[str, Any]:
+    """Read live Pod status from Kubernetes CoreV1Api (strictly read-only)."""
     api = _kube_core_v1()
     try:
         pods = [api.read_namespaced_pod(pod_name, namespace)] if pod_name else api.list_namespaced_pod(namespace).items
@@ -57,6 +61,7 @@ def get_pod_status(cluster: str, namespace: str = "default", pod_name: str | Non
 
 
 def _pod_summary(pod: Any) -> dict[str, Any]:
+    """Extract normalized phase, waiting/termination state, exit code, and restart count from a V1Pod."""
     status = pod.status
     statuses = status.container_statuses or []
     primary = statuses[0] if statuses else None
@@ -80,6 +85,7 @@ def _pod_summary(pod: Any) -> dict[str, Any]:
 
 
 def get_pod_logs(cluster: str, namespace: str, pod_name: str, tail_lines: int = 50) -> dict[str, Any]:
+    """Fetch bounded recent Pod logs from Loki (if LOKI_URL is set) or directly via Kubernetes API."""
     safe_tail = max(1, min(int(tail_lines), 100))
     if loki_url():
         return _loki_logs(cluster, namespace, pod_name, safe_tail)
@@ -91,6 +97,7 @@ def get_pod_logs(cluster: str, namespace: str, pod_name: str, tail_lines: int = 
 
 
 def _loki_logs(cluster: str, namespace: str, pod_name: str, tail_lines: int) -> dict[str, Any]:
+    """Query Loki range API for recent log lines matching namespace and pod labels."""
     endpoint = loki_url()
     selector = '{namespace="' + _prom_escape(namespace) + '",pod="' + _prom_escape(pod_name) + '"}'
     with _client() as client:
@@ -104,6 +111,7 @@ def _loki_logs(cluster: str, namespace: str, pod_name: str, tail_lines: int) -> 
 
 
 def query_metrics(cluster: str, namespace: str, pod_name: str) -> dict[str, Any]:
+    """Query 5m CPU, memory working set, HTTP 5xx, and request rate from Prometheus."""
     endpoint = prometheus_url()
     if not endpoint:
         raise RuntimeError("真实数据模式需要配置 PROMETHEUS_URL")
@@ -189,6 +197,7 @@ def _alert_matches_scope(
     namespace: str,
     pod_name: str | None,
 ) -> bool:
+    """Return True if present alert labels do not conflict with the requested cluster/namespace/pod scope."""
     scopes = (
         (cluster, ("cluster", "cluster_name", "k8s_cluster")),
         (namespace, ("namespace", "kubernetes_namespace", "k8s_namespace")),
@@ -204,4 +213,5 @@ def _alert_matches_scope(
 
 
 def _prom_escape(value: str) -> str:
+    """Escape backslashes, quotes, and newlines before interpolating a label value into PromQL/LogQL."""
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")

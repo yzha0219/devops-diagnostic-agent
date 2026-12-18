@@ -1,3 +1,4 @@
+"""Pydantic request/response schemas for diagnostic and controlled remediation APIs."""
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -30,18 +31,18 @@ class ToolCallRecord(BaseModel):
 class AgentMetrics(BaseModel):
     total_elapsed_ms: float = 0.0
 
-    # 模型请求
+    # LLM request counters and latency
     llm_call_count: int = 0
     llm_latency_ms_total: float = 0.0
     llm_latency_ms_avg: float = 0.0
 
-    # Token 使用量
+    # Token usage accounting
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
     token_usage_available: bool = False
 
-    # 工具执行
+    # Read-only tool execution metrics
     tool_call_count: int = 0
     tool_latency_ms_total: float = 0.0
     tool_failure_count: int = 0

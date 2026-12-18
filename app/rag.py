@@ -83,6 +83,7 @@ def _split_long_text(text: str, limit: int = MAX_CHUNK_CHARS) -> list[str]:
 
 
 def _parse_markdown(path: Path) -> list[DocumentChunk]:
+    """Parse a Markdown runbook into heading-aware chunks while tracking title and section metadata."""
     title = path.stem.replace("-", " ").title()
     section = "概述"
     sections: list[tuple[str, list[str]]] = []
@@ -122,6 +123,7 @@ def _parse_markdown(path: Path) -> list[DocumentChunk]:
 
 
 def _load_chunks() -> list[DocumentChunk]:
+    """Load and chunk all Markdown runbooks under knowledge/runbooks in deterministic order."""
     if not KNOWLEDGE_DIR.is_dir():
         return []
     chunks: list[DocumentChunk] = []
@@ -132,6 +134,7 @@ def _load_chunks() -> list[DocumentChunk]:
 
 
 def _weighted_vector(tokens: Iterable[str], document_frequency: dict[str, int], count: int) -> dict[str, float]:
+    """Build a sublinear TF * BM25-style smoothed IDF sparse vector for cosine similarity scoring."""
     term_counts = Counter(tokens)
     vector: dict[str, float] = {}
     for term, frequency in term_counts.items():
@@ -142,6 +145,7 @@ def _weighted_vector(tokens: Iterable[str], document_frequency: dict[str, int], 
 
 
 def _cosine_similarity(left: dict[str, float], right: dict[str, float]) -> float:
+    """Compute cosine similarity between two sparse term-weight dictionaries."""
     if not left or not right:
         return 0.0
     dot = sum(value * right.get(term, 0.0) for term, value in left.items())

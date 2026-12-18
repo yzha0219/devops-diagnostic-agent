@@ -78,11 +78,13 @@ _AUDIT_LOCK = threading.Lock()
 
 
 def audit_log_path() -> Path:
+    """Return the JSONL audit log path, honoring REMEDIATION_AUDIT_LOG override if configured."""
     configured = os.getenv("REMEDIATION_AUDIT_LOG", "").strip()
     return Path(configured) if configured else DEFAULT_AUDIT_LOG
 
 
 def append_audit_event(event: dict[str, Any]) -> dict[str, Any]:
+    """Thread-safely append a UTC-timestamped event to the append-only JSONL remediation audit log."""
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         **event,
@@ -103,6 +105,7 @@ def append_audit_event(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def read_audit_events(change_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    """Read the most recent audit entries (capped at 200), optionally filtered by change_id."""
     path = audit_log_path()
     if not path.is_file():
         return []
@@ -123,7 +126,10 @@ def read_audit_events(change_id: str | None = None, limit: int = 50) -> list[dic
 
 
 def _build_remediation_graph():
+    """Compile the HITL StateGraph with MemorySaver checkpointer for pause/resume approvals."""
+
     def validate_proposal(state: RemediationState) -> dict[str, Any]:
+        """Allowlist gate: reject destructive/unapproved actions immediately and log policy_denied."""
         with start_span("hitl.validate_proposal", attributes={"change.id": state["change_id"], "change.action": state["action"]}) as span:
             action = state["action"]
             spec = ALLOWED_ACTIONS.get(action)
@@ -158,9 +164,11 @@ def _build_remediation_graph():
             }
 
     def route_after_validation(state: RemediationState) -> str:
+        """Advance allowlisted proposals to dry_run_preview; end denied proposals immediately."""
         return "dry_run_preview" if state.get("policy_allowed") else "end"
 
     def dry_run_preview(state: RemediationState) -> dict[str, Any]:
+        """Generate the dry-run command and rollback plan, then record an approval_requested audit entry."""
         with start_span("hitl.dry_run_preview", attributes={"change.id": state["change_id"], "change.action": state["action"]}):
             spec = ALLOWED_ACTIONS[state["action"]]
             replicas = state.get("replicas") or 2
@@ -195,6 +203,7 @@ def _build_remediation_graph():
             }
 
     def await_human_approval(state: RemediationState) -> dict[str, Any]:
+        """Suspend execution via LangGraph interrupt() until a checker submits Command(resume=...)."""
         # Native LangGraph HITL pause: persists graph state in Checkpointer until resumed.
         decision_payload = interrupt({
             "change_id": state["change_id"],
@@ -214,9 +223,11 @@ def _build_remediation_graph():
         }
 
     def route_after_approval(state: RemediationState) -> str:
+        """Branch to simulated dry-run execution if approved, or rejection recording otherwise."""
         return "execute" if state.get("decision") == "approved" else "reject"
 
     def execute_controlled_change(state: RemediationState) -> dict[str, Any]:
+        """Simulate execution in mandatory dry_run=True mode and write an audit record (never mutates clusters)."""
         with start_span(
             "hitl.execute_controlled_change",
             attributes={
@@ -250,6 +261,7 @@ def _build_remediation_graph():
             return {"status": "executed_dry_run", "execution_result": summary}
 
     def record_rejection(state: RemediationState) -> dict[str, Any]:
+        """Finalize a rejected change proposal and append a rejection record to the audit log."""
         with start_span(
             "hitl.record_rejection",
             attributes={"change.id": state["change_id"], "change.approver": state.get("approver", "")},
@@ -316,6 +328,7 @@ def propose_remediation(
     ticket_id: str = "",
     replicas: int | None = None,
 ) -> dict[str, Any]:
+    """Start a controlled change workflow; returns policy_denied or pauses at interrupt() for approval."""
     change_id = f"chg-{uuid.uuid4().hex[:10]}"
     config = {"configurable": {"thread_id": change_id}}
     initial: RemediationState = {
@@ -372,6 +385,7 @@ def decide_remediation(
     approver: str,
     comment: str = "",
 ) -> dict[str, Any]:
+    """Enforce Maker-Checker (approver != requester) and resume the paused LangGraph thread."""
     clean_approver = approver.strip()
     if not clean_approver:
         raise ValueError("审批人不能为空。")

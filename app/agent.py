@@ -1,3 +1,4 @@
+"""Core diagnostic agent orchestrators (offline demo mode, LangGraph LLM mode, and SSE streaming)."""
 from __future__ import annotations
 
 import json
@@ -60,6 +61,7 @@ SYSTEM_PROMPT = """你是一个谨慎的 DevOps 故障诊断助手。
 
 
 def _as_evidence(tool_name: str, result: dict[str, Any]) -> EvidenceItem:
+    """Wrap raw tool output into a typed EvidenceItem with a human-readable source title."""
     labels = {
         "get_pod_status": "Kubernetes Pod 状态",
         "get_pod_logs": "Pod 近期日志",
@@ -74,7 +76,7 @@ def _execute_tool_timed(
     name: str,
     arguments: dict[str, Any],
 ) -> tuple[Any, float, Exception | None]:
-    """执行工具，并返回结果、耗时（毫秒）和异常。"""
+    """Execute an allow-listed tool and return (result, elapsed_ms, error) without raising."""
     started = time.perf_counter()
 
     try:
@@ -96,10 +98,7 @@ def execute_and_record(
     calls: list,
     evidence: list,
 ) -> Any:
-    """
-    执行工具，同时保存证据、调用记录和消息历史。
-    供 Python 前置检查使用。
-    """
+    """Execute a deterministic preflight tool and append its evidence, call record, and LLM history."""
 
     call_id = f"call_preflight_{len(calls) + 1}"
 
@@ -135,7 +134,7 @@ def execute_and_record(
         )
     )
 
-    # 把 Python 执行的工具调用作为有效的对话历史交给 LLM
+    # Inject deterministic preflight output into conversation history so the LLM will not re-query it.
     provider_hint = f"{llm_base_url() or ''} {llm_model()}".lower()
     if "gemini" in provider_hint or "generativelanguage.googleapis.com" in provider_hint:
         # Gemini thinking models require a thought_signature on assistant tool_calls;
@@ -192,7 +191,7 @@ def _run_demo_tool(
     name: str,
     arguments: dict[str, Any],
 ) -> tuple[Any, float]:
-    """执行 Demo 工具，记录耗时和日志。"""
+    """Run a read-only demo tool inside an OTel child span and return (result, elapsed_ms)."""
     with start_span(f"tool.{name}", observation_type="tool", attributes={"tool.name": name, "tool.origin": "demo"}) as tool_span:
         result, elapsed_ms, error = _execute_tool_timed(
             name, arguments
@@ -268,6 +267,7 @@ def run_demo_agent(request: DiagnoseRequest) -> DiagnosisResponse:
 
 
 def _run_demo_agent_impl(request: DiagnoseRequest) -> DiagnosisResponse:
+    """Deterministic offline diagnostic pipeline over fixture data (0 LLM calls)."""
     calls: list[ToolCallRecord] = []
     evidence: list[EvidenceItem] = []
     run_started = time.perf_counter()
@@ -392,6 +392,7 @@ def run_llm_agent(request: DiagnoseRequest) -> DiagnosisResponse:
 
 
 def _run_llm_agent_impl(request: DiagnoseRequest) -> DiagnosisResponse:
+    """Invoke the compiled LangGraph workflow synchronously and validate/format the final report."""
     run_started = time.perf_counter()
 
     key = llm_api_key()
@@ -475,7 +476,7 @@ def _run_llm_agent_impl(request: DiagnoseRequest) -> DiagnosisResponse:
     total_tokens_sum = state["total_tokens"]
     token_usage_available = state["token_usage_available"]
 
-    # 检查模型原始 JSON 中的 recommendations
+    # Inspect raw model JSON recommendations for diagnostic telemetry.
     raw_json_valid = False
     raw_rec_count = 0
     raw_rec_string_count = 0
@@ -541,7 +542,7 @@ def _run_llm_agent_impl(request: DiagnoseRequest) -> DiagnosisResponse:
             final_text[:500],
         )
 
-    # 只在 Agent 正常完成诊断后生成结构化报告
+    # Only invoke the fallback structured-report formatter when the agent finished normally but JSON failed validation.
     report_is_valid = is_valid_final_report(
         final_text,
         min_recommendations=2,
@@ -576,7 +577,7 @@ def _run_llm_agent_impl(request: DiagnoseRequest) -> DiagnosisResponse:
                 time.perf_counter() - format_started
             ) * 1000
 
-            # 这也是一次真实的 LLM 请求，必须计入性能统计
+            # Count the fallback formatter call in latency and token metrics.
             llm_call_count += 1
             llm_latency_ms_total += format_latency_ms
 
@@ -634,7 +635,7 @@ def _run_llm_agent_impl(request: DiagnoseRequest) -> DiagnosisResponse:
             "agent_structured_report skipped reason=initial_report_valid"
         )
 
-    # 原来的解析逻辑
+    # Parse the final JSON text (or fall back safely to raw text if malformed).
     report = parse_final_report(final_text)
 
     logger.info(
@@ -695,6 +696,7 @@ def _run_llm_agent_impl(request: DiagnoseRequest) -> DiagnosisResponse:
 
 
 def _extract_rag_chunks(evidence_items: list[EvidenceItem]) -> list[dict[str, Any]]:
+    """Extract retrieved runbook chunk dicts from search_runbook evidence for live UI display."""
     chunks: list[dict[str, Any]] = []
     for item in evidence_items:
         if item.source != "search_runbook":
@@ -709,6 +711,7 @@ def _extract_rag_chunks(evidence_items: list[EvidenceItem]) -> list[dict[str, An
 
 
 def _node_step_summary(node_name: str, update: dict[str, Any], new_calls: list[ToolCallRecord]) -> str:
+    """Build a concise human-readable progress line for each LangGraph node update in SSE stream."""
     if node_name == "get_pod_status":
         status = update.get("pod_status") or {}
         if not status.get("found"):
@@ -965,6 +968,7 @@ def run_agent_stream(request: DiagnoseRequest):
 
 
 def run_agent(request: DiagnoseRequest) -> DiagnosisResponse:
+    """Top-level synchronous entrypoint dispatching between offline demo mode and LangGraph LLM mode."""
     if request.mode == "demo":
         return run_demo_agent(request)
     return run_llm_agent(request)
