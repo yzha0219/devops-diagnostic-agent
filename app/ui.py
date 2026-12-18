@@ -49,6 +49,7 @@ CATEGORY_ORDER = ["启动阶段故障", "运行阶段故障", "资源与性能",
 
 
 def load_demo_cases() -> list[dict[str, Any]]:
+    """Load evaluation cases from evaluation/cases.json enriched with UI category and display label."""
     if not CASES_FILE.is_file():
         return []
     raw_cases = json.loads(CASES_FILE.read_text(encoding="utf-8"))
@@ -69,12 +70,14 @@ def load_demo_cases() -> list[dict[str, Any]]:
 
 
 def load_hitl_cases() -> list[dict[str, Any]]:
+    """Load HITL approval evaluation cases from evaluation/hitl_cases.json for UI quick selection."""
     if not HITL_CASES_FILE.is_file():
         return []
     return json.loads(HITL_CASES_FILE.read_text(encoding="utf-8"))
 
 
 def render_home_html() -> str:
+    """Render the self-contained HTML UI with synced case dropdowns and dynamic passcode toggle."""
     cases = load_demo_cases()
     grouped: dict[str, list[dict[str, Any]]] = {cat: [] for cat in CATEGORY_ORDER}
     for item in cases:

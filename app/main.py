@@ -62,6 +62,7 @@ if _cors_origins:
 
 
 def _format_upstream_error(exc: Exception) -> str:
+    """Log the full server-side traceback and sanitize client-facing error details in public mode."""
     logger.exception("diagnosis_upstream_error error_type=%s", type(exc).__name__)
     if public_demo_mode():
         return f"诊断服务暂时不可用（{type(exc).__name__}），请稍后重试或切换为 mode='demo'。"
@@ -70,27 +71,33 @@ def _format_upstream_error(exc: Exception) -> str:
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    """Lightweight liveness probe used by Docker HEALTHCHECK and CI smoke tests."""
     return {"status": "ok", "app": "devops-diagnostic-agent"}
 
 
 @app.get("/", response_class=HTMLResponse)
 def home() -> str:
+    """Serve the self-contained interactive diagnostic Web UI."""
     return render_home_html()
 
 
 @app.get("/cases")
 def list_demo_cases() -> list[dict]:
+    """Return all evaluation scenarios synced from evaluation/cases.json for UI quick selection."""
     return load_demo_cases()
 
 
 @app.post("/diagnose", response_model=DiagnosisResponse)
 def diagnose(request: DiagnoseRequest, http_request: Request, response: Response) -> DiagnosisResponse:
+    """Synchronous JSON diagnosis endpoint for benchmarks, CI regression gates, and API integrations."""
+    # Enforce passcode and quota controls only on LLM mode; offline demo mode remains open.
     if request.mode == "llm":
         rate_headers = enforce_llm_access(http_request)
         for header_name, header_val in rate_headers.items():
             response.headers[header_name] = header_val
     try:
         if request.mode == "llm":
+            # Acquire a concurrency slot and guarantee release when the run finishes or raises.
             with llm_concurrency_guard():
                 result = run_agent(request)
         else:
@@ -99,6 +106,7 @@ def diagnose(request: DiagnoseRequest, http_request: Request, response: Response
             response.headers["X-Trace-Id"] = result.trace_id
         return result
     except HTTPException:
+        # Preserve explicit HTTP errors (401/429) instead of converting them into 502.
         raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -108,9 +116,11 @@ def diagnose(request: DiagnoseRequest, http_request: Request, response: Response
 
 @app.post("/diagnose/stream")
 def diagnose_stream(request: DiagnoseRequest, http_request: Request) -> StreamingResponse:
-    """Stream diagnostic progress, RAG chunk hits, and the final report via SSE."""
+    """SSE streaming diagnosis endpoint for live node progress, RAG hits, and trace waterfall UI."""
     headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     slot_acquired = False
+    # Validate passcode, rate limits, and concurrency synchronously before opening the SSE stream
+    # so 401/429 rejections are returned as proper HTTP status codes.
     if request.mode == "llm":
         rate_headers = enforce_llm_access(http_request)
         headers.update(rate_headers)
@@ -128,6 +138,7 @@ def diagnose_stream(request: DiagnoseRequest, http_request: Request) -> Streamin
             error_event = {"type": "error", "detail": _format_upstream_error(exc)}
             yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
         finally:
+            # Always release the concurrency slot on completion, error, or client disconnect.
             if slot_acquired:
                 rate_limiter.release_llm_slot()
 

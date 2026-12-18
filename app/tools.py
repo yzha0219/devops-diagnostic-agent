@@ -78,6 +78,7 @@ TOOL_FUNCTIONS = {
 
 
 def _selected_backend(name: str, **kwargs: Any) -> dict[str, Any]:
+    """Dispatch a read-only tool call to either offline demo fixtures or live cluster adapters."""
     if data_source_mode() == "demo":
         return {"get_pod_status": get_pod_status, "get_pod_logs": get_pod_logs,
                 "query_metrics": query_metrics, "get_active_alerts": get_active_alerts}[name](**kwargs)

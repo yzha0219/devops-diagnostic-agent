@@ -30,14 +30,17 @@ logger = logging.getLogger(__name__)
 
 
 def _format_trace_id(trace_id: int) -> str:
+    """Format a 128-bit OpenTelemetry trace ID as a 32-char lowercase hex string (W3C standard)."""
     return f"{trace_id:032x}"
 
 
 def _format_span_id(span_id: int) -> str:
+    """Format a 64-bit OpenTelemetry span ID as a 16-char lowercase hex string."""
     return f"{span_id:016x}"
 
 
 def _parse_otlp_headers(raw: str) -> dict[str, str]:
+    """Parse comma-separated 'Key=Value' OTLP header pairs from OTEL_EXPORTER_OTLP_HEADERS."""
     headers: dict[str, str] = {}
     for pair in raw.split(","):
         if "=" not in pair:
@@ -80,10 +83,12 @@ class _InMemoryTraceCapture(SpanProcessor):
         self._buffers: dict[str, list[ReadableSpan]] = {}
 
     def register(self, trace_id: str) -> None:
+        """Start buffering finished spans for a specific active trace_id."""
         with self._lock:
             self._buffers[trace_id] = []
 
     def on_end(self, span: ReadableSpan) -> None:
+        """OTel SpanProcessor hook called whenever any span finishes; appends to its trace bucket."""
         tid = _format_trace_id(span.context.trace_id)
         with self._lock:
             bucket = self._buffers.get(tid)
@@ -91,10 +96,12 @@ class _InMemoryTraceCapture(SpanProcessor):
                 bucket.append(span)
 
     def snapshot(self, trace_id: str) -> list[ReadableSpan]:
+        """Return a shallow copy of spans captured so far without removing the buffer."""
         with self._lock:
             return list(self._buffers.get(trace_id, []))
 
     def release(self, trace_id: str) -> list[ReadableSpan]:
+        """Pop and return all captured spans for trace_id so completed traces do not leak memory."""
         with self._lock:
             return self._buffers.pop(trace_id, [])
 
@@ -105,6 +112,7 @@ _CAPTURE = _InMemoryTraceCapture()
 
 
 def _init_provider() -> TracerProvider:
+    """Lazily initialize the process-wide OpenTelemetry TracerProvider with in-memory & OTLP processors."""
     global _PROVIDER
     if _PROVIDER is not None:
         return _PROVIDER
@@ -139,10 +147,12 @@ def _init_provider() -> TracerProvider:
 
 
 def get_tracer():
+    """Return the shared OpenTelemetry Tracer instance."""
     return _init_provider().get_tracer("devops-diagnostic-agent")
 
 
 def _serialize_spans(spans: list[ReadableSpan]) -> list[dict[str, Any]]:
+    """Convert raw OpenTelemetry ReadableSpans into timeline-ordered JSON records for API/UI waterfall."""
     if not spans:
         return []
     ordered = sorted(spans, key=lambda s: (s.start_time or 0, s.end_time or 0))
@@ -184,6 +194,7 @@ class TraceRun:
         return _serialize_spans(_CAPTURE.snapshot(self.trace_id))
 
     def end_root(self, exc: Exception | None = None) -> None:
+        """Idempotently end the root span, recording error status if an exception occurred."""
         if self._ended:
             return
         self._ended = True
@@ -193,6 +204,7 @@ class TraceRun:
         self.root_span.end()
 
     def finish_and_collect(self) -> list[dict[str, Any]]:
+        """Release the in-memory span buffer once and return the finalized waterfall records."""
         if not self._finalized_spans:
             self._finalized_spans = _serialize_spans(_CAPTURE.release(self.trace_id))
         return self._finalized_spans

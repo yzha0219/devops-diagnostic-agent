@@ -1,3 +1,4 @@
+"""Compare latest evaluation results against the committed baseline to block regressions in CI."""
 import json
 import sys
 from pathlib import Path
@@ -9,7 +10,7 @@ BASELINE_FILE = ROOT / "evaluation" / "baseline_results.json"
 LATEST_FILE = ROOT / "evaluation" / "latest_results.json"
 
 
-# 必须达到的最低指标
+# Minimum hard thresholds enforced for every case
 THRESHOLDS = {
     "tool_recall": 1.0,
     "diagnosis_accuracy": 1.0,
@@ -19,7 +20,7 @@ THRESHOLDS = {
 
 
 def load_results(path: Path) -> dict:
-    """读取 Evaluation JSON 结果。"""
+    """Load an evaluation report JSON file."""
 
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
@@ -29,7 +30,7 @@ def load_results(path: Path) -> dict:
 
 
 def check_new_case(case_id: str, result: dict) -> list[str]:
-    """检查新增 Case（无历史 Baseline）是否满足质量门槛。"""
+    """Validate a newly added case (with no prior baseline entry) against hard quality thresholds."""
 
     failures = []
 
@@ -90,14 +91,14 @@ def check_case(
     baseline: dict,
     latest: dict,
 ) -> list[str]:
-    """检查最新 Case 是否低于基准或质量门槛。"""
+    """Verify that an existing case neither regressed against baseline nor dropped below thresholds."""
 
     failures = []
 
     if not latest.get("passed", False):
         failures.append("Case evaluation failed")
 
-    # 越高越好的指标
+    # Higher-is-better quality metrics
     higher_is_better = [
         "tool_recall",
         "diagnosis_accuracy",
@@ -122,7 +123,7 @@ def check_case(
                 f"{metric} regressed: {old} -> {new}"
             )
 
-    # 越低越好的指标
+    # Lower-is-better efficiency metric
     metric = "duplicate_tool_call_rate"
     old = baseline.get(metric)
     new = latest.get(metric)
@@ -182,17 +183,17 @@ def main():
 
     print("\n========== Regression Test ==========")
 
-    # 1. 检查基准案例是否仍然存在
+    # 1. Verify no baseline case was accidentally dropped.
     for case_id in baseline_cases:
         if case_id not in latest_cases:
             regression_count += 1
             print(f"\nFAIL: {case_id}")
             print("  Case is missing from latest results")
 
-    # 2. 检查最新结果中的每个案例
+    # 2. Check every case present in the latest evaluation report.
     for case_id, result in latest_cases.items():
 
-        # 新增案例：没有历史 Baseline
+        # Newly added case with no baseline history
         if case_id not in baseline_cases:
             failures = check_new_case(case_id, result)
 
@@ -222,7 +223,7 @@ def main():
         else:
             print(f"\nPASS: {case_id}")
 
-    # 3. 输出最终结果
+    # 3. Print final regression summary and exit non-zero on any failure.
     print("\n========== Regression Summary ==========")
     print(f"Baseline cases: {len(baseline_cases)}")
     print(f"Latest cases: {len(latest_cases)}")

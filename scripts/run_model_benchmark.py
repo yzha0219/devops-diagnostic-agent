@@ -45,6 +45,7 @@ class ModelProfile:
 
 
 def discover_profiles(selected: list[str] | None = None) -> list[ModelProfile]:
+    """Discover configured LLM provider profiles from environment variables, optionally filtered by name."""
     candidates = [
         (
             "mimo",
@@ -85,12 +86,14 @@ def discover_profiles(selected: list[str] | None = None) -> list[ModelProfile]:
 
 
 def _free_port() -> int:
+    """Allocate an ephemeral local TCP port for an isolated benchmark uvicorn instance."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
 
 
 def _wait_for_health(port: int, timeout_s: float = 20.0) -> None:
+    """Poll /health until the temporary uvicorn server is ready or timeout expires."""
     deadline = time.time() + timeout_s
     url = f"http://127.0.0.1:{port}/health"
     while time.time() < deadline:
@@ -104,6 +107,7 @@ def _wait_for_health(port: int, timeout_s: float = 20.0) -> None:
 
 
 def run_profile(profile: ModelProfile) -> dict:
+    """Boot an isolated uvicorn server for one model profile, run evaluate_agent.py, and return its report."""
     port = _free_port()
     env = os.environ.copy()
     env["LLM_API_KEY"] = profile.api_key

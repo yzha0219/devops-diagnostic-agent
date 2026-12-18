@@ -78,6 +78,7 @@ def build_diagnostic_graph(
     """Build a per-run graph while keeping provider/tool adapters injectable."""
 
     def get_pod_status(state: DiagnosticState) -> dict[str, Any]:
+        """Entry node: fetch Pod status deterministically before invoking the LLM."""
         with start_span("node.get_pod_status", attributes={"langgraph.node": "get_pod_status"}) as span:
             messages = list(state["messages"])
             calls = list(state["calls"])
@@ -96,6 +97,7 @@ def build_diagnostic_graph(
             return {"messages": messages, "calls": calls, "evidence": evidence, "pod_status": result}
 
     def select_route(state: DiagnosticState) -> dict[str, Any]:
+        """Choose the deterministic RoutePlan (short-circuit, preflight tools, or direct LLM)."""
         with start_span("node.select_route", attributes={"langgraph.node": "select_route"}) as span:
             route = route_after_status(state.get("pod_status"))
             span.set_attribute("routing.reason", route.reason)
@@ -110,6 +112,7 @@ def build_diagnostic_graph(
             return {"route": route}
 
     def route_from_status(state: DiagnosticState) -> str:
+        """Conditional edge selector after select_route: branch to not_found, preflight, or call_model."""
         route = state["route"]
         if route.terminal:
             return "not_found"
@@ -118,6 +121,7 @@ def build_diagnostic_graph(
         return "model"
 
     def run_preflight(state: DiagnosticState) -> dict[str, Any]:
+        """Execute router-mandated read-only tools deterministically and inject results into history."""
         with start_span("node.preflight", attributes={"langgraph.node": "preflight", "preflight.tool_count": len(state["route"].required_tools)}):
             messages = list(state["messages"])
             calls = list(state["calls"])
@@ -138,10 +142,12 @@ def build_diagnostic_graph(
             return {"messages": messages, "calls": calls, "evidence": evidence}
 
     def stop_not_found(_state: DiagnosticState) -> dict[str, Any]:
+        """Terminal short-circuit node when the target Pod does not exist (0 LLM calls)."""
         with start_span("node.not_found", attributes={"langgraph.node": "not_found", "routing.short_circuit": True}):
             return {"status": "completed"}
 
     def call_model(state: DiagnosticState) -> dict[str, Any]:
+        """Invoke the LLM in JSON mode to either request additional read-only tools or emit the final report."""
         step_index = state["llm_call_count"]
         started = time.perf_counter()
         with start_span(
@@ -224,9 +230,11 @@ def build_diagnostic_graph(
 
             messages = list(state["messages"])
             assistant_message: dict[str, Any] = {"role": "assistant", "content": message.content or ""}
+            # Preserve DeepSeek thinking-mode reasoning_content so follow-up tool turns pass API validation.
             reasoning_content = getattr(message, "reasoning_content", None)
             if reasoning_content is not None:
                 assistant_message["reasoning_content"] = reasoning_content
+            # Record only the deduplicated/capped tool calls so assistant/tool message IDs stay paired.
             if tool_calls:
                 assistant_message["tool_calls"] = [call.model_dump(exclude_none=True) for call in tool_calls]
             messages.append(assistant_message)
@@ -251,9 +259,11 @@ def build_diagnostic_graph(
             }
 
     def route_after_model(state: DiagnosticState) -> str:
+        """Continue to execute_tools if the model issued tool calls; otherwise terminate the graph."""
         return "execute_tools" if state["pending_tool_calls"] else "end"
 
     def execute_tools(state: DiagnosticState) -> dict[str, Any]:
+        """Execute LLM-requested tools under policy checks, server-side scope locking, and error isolation."""
         with start_span("node.execute_tools", attributes={"langgraph.node": "execute_tools", "tools.pending_count": len(state["pending_tool_calls"])}):
             messages = list(state["messages"])
             calls = list(state["calls"])
@@ -323,11 +333,13 @@ def build_diagnostic_graph(
             return {"messages": messages, "calls": calls, "evidence": evidence, "pending_tool_calls": []}
 
     def route_after_tools(state: DiagnosticState) -> str:
+        """Loop back to call_model unless the per-request max_steps circuit breaker has been reached."""
         if state["llm_call_count"] >= request.max_steps:
             return "step_limit"
         return "model"
 
     def finish_at_step_limit(_state: DiagnosticState) -> dict[str, Any]:
+        """Circuit-breaker node that stops runaway reasoning loops cleanly at max_steps."""
         with start_span("node.finish_at_step_limit", attributes={"langgraph.node": "finish_at_step_limit", "max_steps": request.max_steps}):
             return {
                 "final_text": "达到本次诊断的最大步骤数，已停止继续调用工具。请查看已有证据并谨慎判断。",
